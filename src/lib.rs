@@ -620,8 +620,8 @@ pub enum InvocationError {
     /// principal than the previous delegation was granted to.
     #[error(
         "expected proof to be issued by {}, but was issued by {}",
-        hex::encode(expected),
-        hex::encode(found)
+        data_encoding::HEXLOWER.encode(expected.as_bytes()),
+        data_encoding::HEXLOWER.encode(found.as_bytes())
     )]
     ChainBroken {
         expected: VerifyingKey,
@@ -632,7 +632,7 @@ pub enum InvocationError {
     Expired { expiry: Expires },
     #[error(
         "proof is missing delegation for capability of {}",
-        hex::encode(authorizer)
+        data_encoding::HEXLOWER.encode(authorizer.as_bytes())
     )]
     /// A delegation in the chain delegates a capability from a different owner.
     CapabilityOwnerMismatch { authorizer: VerifyingKey },
@@ -641,8 +641,8 @@ pub enum InvocationError {
     NotPermitted,
     #[error(
         "expected delegation chain to end in the connection's owner {}, but the connection is authenticated by {} instead",
-        hex::encode(invoker),
-        hex::encode(chain_end)
+        data_encoding::HEXLOWER.encode(invoker.as_bytes()),
+        data_encoding::HEXLOWER.encode(chain_end.as_bytes())
     )]
     /// The final audience in the chain does not match the invoker.
     InvokerMismatch {
