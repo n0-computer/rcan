@@ -233,7 +233,7 @@ impl<C: Lattice> Chain<C> {
     ///
     /// # Errors
     ///
-    /// If the result would not pass [`checked`](Self::from_links).
+    /// If the result would not pass [`from_links`](Self::from_links).
     pub fn append(&mut self, tail: Self) -> Result<(), ChainError> {
         let mut links = self.links.clone();
         links.extend(tail.links);
