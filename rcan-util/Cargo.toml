@@ -18,6 +18,10 @@ rcan = { version = "0.4.1", path = ".." }
 serde = { version = "1.0.217", features = ["derive"] }
 
 [features]
+# Signer heads and bundles of detached rcan v3 delegations.
+heads = ["rcan/v3"]
+# The composite ML-DSA-65 and ECDSA P-384 suite for heads.
+pq = ["heads", "rcan/pq"]
 # Helpers for tests of applications: seeded keys and the lattice laws.
 testing = []
 

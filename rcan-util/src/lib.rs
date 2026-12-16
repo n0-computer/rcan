@@ -14,6 +14,8 @@ mod chains;
 mod commitment;
 mod id;
 mod lattice;
+#[cfg(feature = "heads")]
+pub mod mmr;
 mod policy;
 mod revocation;
 mod tag;
