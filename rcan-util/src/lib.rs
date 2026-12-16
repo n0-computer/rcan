@@ -11,10 +11,12 @@
 mod cache;
 mod chain;
 mod chains;
+mod committed;
 mod id;
 mod lattice;
 mod policy;
 mod revocation;
+mod tagged;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
@@ -24,8 +26,10 @@ pub use self::{
     cache::verify_once,
     chain::{Chain, ChainError, MAX_DEPTH},
     chains::{Chains, SessionChain},
+    committed::{Committed, CommittedError, DIGEST_LEN},
     id::{DelegationId, ID_LEN},
     lattice::Lattice,
     policy::{AuthorizeError, Policy},
     revocation::{Revocation, RevocationError},
+    tagged::{Tag, Tagged},
 };
