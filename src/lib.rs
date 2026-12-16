@@ -498,6 +498,15 @@ impl<C> UnverifiedDelegation<C> {
             .map_err(|_| e!(DecodeError::InvalidSignature))?;
         Ok(self.0)
     }
+
+    /// Returns the delegation without verifying its signature.
+    ///
+    /// Use it only for a delegation whose signature was verified before, for
+    /// example one read back from a store that keeps only verified delegations,
+    /// or one a cache of verified signatures knows.
+    pub fn assume_verified(self) -> Delegation<C> {
+        self.0
+    }
 }
 
 impl<C: CapabilityEncoding> UnverifiedDelegation<C> {

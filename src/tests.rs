@@ -757,3 +757,10 @@ fn nothing_is_valid_before_the_epoch() {
     assert!(Expires::At(1).is_valid_at(SystemTime::UNIX_EPOCH + Duration::from_secs(1)));
     assert!(!Expires::At(1).is_valid_at(SystemTime::UNIX_EPOCH + Duration::from_secs(2)));
 }
+
+#[test]
+fn assume_verified_returns_the_decoded_delegation() {
+    let good = delegation();
+    let unverified = Delegation::<Rpc>::decode_unverified(&good.encode()).unwrap();
+    assert_eq!(unverified.assume_verified(), good);
+}
