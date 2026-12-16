@@ -8,6 +8,18 @@
     reason = "constructors and getters would all carry it, which hides the few that matter"
 )]
 
+mod chain;
+mod chains;
 mod id;
+mod lattice;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+#[cfg(test)]
+mod tests;
 
-pub use self::id::{DelegationId, ID_LEN};
+pub use self::{
+    chain::{Chain, ChainError, MAX_DEPTH},
+    chains::{Chains, SessionChain},
+    id::{DelegationId, ID_LEN},
+    lattice::Lattice,
+};
