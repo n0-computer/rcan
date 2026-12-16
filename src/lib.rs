@@ -275,15 +275,12 @@ impl<C: CapabilityEncoding> Delegation<C> {
         capability: &C,
         valid_until: Expires,
     ) -> Self {
-        let mut capability_bytes = SmallVec::<[u8; 32]>::new();
-        capability.encode_into(&mut capability_bytes);
-        let delegation = Delegation::new(
+        let UnsignedDelegation(delegation) = UnsignedDelegation::new(
             issuer.verifying_key(),
             audience,
             capability_origin,
+            capability,
             valid_until,
-            capability_bytes,
-            Signature::from_bytes(&[0u8; 64]),
         );
         let signature = issuer.sign(&delegation.message());
         Delegation {
@@ -507,6 +504,80 @@ impl<C: CapabilityEncoding> UnverifiedDelegation<C> {
     /// Decodes and returns the capability, not authenticated.
     pub fn capability(&self) -> C {
         self.0.capability()
+    }
+}
+
+/// A delegation without its signature, for a signer outside this process.
+///
+/// A hardware token, an ssh-agent or an asynchronous prompt signs
+/// [`signed_message`], and [`with_signature`] turns the result into a
+/// [`Delegation`].
+///
+/// # Examples
+///
+/// ```
+/// use ed25519_dalek::{Signer, SigningKey};
+/// use rcan::{CapabilityOrigin, Expires, UnsignedDelegation};
+///
+/// let key = SigningKey::from_bytes(&[0u8; 32]);
+/// let unsigned = UnsignedDelegation::new(
+///     key.verifying_key(),
+///     key.verifying_key(),
+///     CapabilityOrigin::Issuer,
+///     &7u32,
+///     Expires::Never,
+/// );
+/// let signature = key.sign(&unsigned.signed_message());
+/// let delegation = unsigned.with_signature(signature).unwrap();
+/// assert_eq!(delegation.capability(), 7);
+/// ```
+///
+/// [`signed_message`]: UnsignedDelegation::signed_message
+/// [`with_signature`]: UnsignedDelegation::with_signature
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsignedDelegation<C = OpaqueCapability>(Delegation<C>);
+
+impl<C: CapabilityEncoding> UnsignedDelegation<C> {
+    /// Returns the delegation of `capability` from `issuer` to `audience`, not signed yet.
+    pub fn new(
+        issuer: VerifyingKey,
+        audience: VerifyingKey,
+        capability_origin: CapabilityOrigin,
+        capability: &C,
+        valid_until: Expires,
+    ) -> Self {
+        let mut capability_bytes = SmallVec::<[u8; 32]>::new();
+        capability.encode_into(&mut capability_bytes);
+        Self(Delegation::new(
+            issuer,
+            audience,
+            capability_origin,
+            valid_until,
+            capability_bytes,
+            Signature::from_bytes(&[0u8; SIGNATURE_LENGTH]),
+        ))
+    }
+}
+
+impl<C> UnsignedDelegation<C> {
+    /// Returns the message the issuer signs.
+    ///
+    /// See [`Delegation::signed_message`].
+    pub fn signed_message(&self) -> Vec<u8> {
+        self.0.signed_message()
+    }
+
+    /// Verifies `signature` by the issuer and returns the signed delegation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid.
+    pub fn with_signature(self, signature: Signature) -> Result<Delegation<C>, DecodeError> {
+        UnverifiedDelegation(Delegation {
+            signature,
+            ..self.0
+        })
+        .verify()
     }
 }
 

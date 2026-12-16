@@ -1,11 +1,11 @@
 use assert_matches::assert_matches;
-use ed25519_dalek::{SigningKey, SIGNATURE_LENGTH};
+use ed25519_dalek::{Signer, SigningKey, SIGNATURE_LENGTH};
 use n0_future::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Authorizer, Capability, DecodeError, Delegation, Expires, InvocationError, OpaqueCapability,
-    BASE32_LOWER_NOPAD, DST,
+    Authorizer, Capability, CapabilityOrigin, DecodeError, Delegation, Expires, InvocationError,
+    OpaqueCapability, UnsignedDelegation, BASE32_LOWER_NOPAD, DST,
 };
 
 /// An example capability type for testing.
@@ -572,4 +572,36 @@ fn decode_prefix_returns_the_bytes_after_the_delegation() {
     let bytes = good.encode();
     let err = Delegation::<Rpc>::decode_prefix(&bytes[..bytes.len() - 1]).unwrap_err();
     assert_matches!(&err, DecodeError::Malformed { reason, .. } if reason.contains("truncated"));
+}
+
+#[test]
+fn an_unsigned_delegation_signed_outside_equals_the_issued_one() {
+    let good = delegation();
+    let unsigned = UnsignedDelegation::new(
+        key(0).verifying_key(),
+        key(1).verifying_key(),
+        CapabilityOrigin::Issuer,
+        &Rpc::ReadWrite,
+        Expires::At(4_102_444_800),
+    );
+    assert_eq!(unsigned.signed_message(), good.signed_message());
+    let signature = key(0).sign(&unsigned.signed_message());
+    assert_eq!(unsigned.with_signature(signature).unwrap(), good);
+}
+
+#[test]
+fn with_signature_refuses_a_wrong_signature() {
+    let unsigned = UnsignedDelegation::new(
+        key(0).verifying_key(),
+        key(1).verifying_key(),
+        CapabilityOrigin::Issuer,
+        &Rpc::Read,
+        Expires::Never,
+    );
+    let by_audience = key(1).sign(&unsigned.signed_message());
+    let err = unsigned.clone().with_signature(by_audience).unwrap_err();
+    assert_matches!(err, DecodeError::InvalidSignature { .. });
+    let of_other_message = key(0).sign(b"something else");
+    let err = unsigned.with_signature(of_other_message).unwrap_err();
+    assert_matches!(err, DecodeError::InvalidSignature { .. });
 }
