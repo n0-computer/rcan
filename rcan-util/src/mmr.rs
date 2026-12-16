@@ -173,7 +173,10 @@ fn heights(k: u64) -> impl Iterator<Item = u32> {
 /// Returns the level above `level`, whose length is even.
 fn parents(level: &[Hash]) -> Vec<Hash> {
     let (pairs, _) = level.as_chunks::<2>();
-    pairs.iter().map(|[left, right]| node(left, right)).collect()
+    pairs
+        .iter()
+        .map(|[left, right]| node(left, right))
+        .collect()
 }
 
 /// Returns the hash of leaf `input` at index `i`.

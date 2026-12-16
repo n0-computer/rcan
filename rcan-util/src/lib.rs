@@ -12,6 +12,8 @@ mod cache;
 mod chain;
 mod chains;
 mod commitment;
+#[cfg(feature = "heads")]
+mod heads;
 mod id;
 mod lattice;
 #[cfg(feature = "heads")]
@@ -24,6 +26,8 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "heads")]
+pub use self::heads::{Bundle, BundleError, Proof, SignerHead, SignerLog};
 pub use self::{
     cache::verify_once,
     chain::{Chain, ChainError, MAX_DEPTH},
