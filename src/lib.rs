@@ -18,6 +18,8 @@ use smallvec::SmallVec;
 
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "v3")]
+pub mod v3;
 
 /// A grantable capability.
 ///
