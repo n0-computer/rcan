@@ -1,0 +1,112 @@
+//! Ids of delegations that do not depend on their signatures.
+
+use rcan::{Delegation, UnsignedDelegation, UnverifiedDelegation};
+use serde::{Deserialize, Serialize};
+
+/// The BLAKE3 key derivation context of a delegation id.
+const ID_CONTEXT: &str = "rcan delegation id v1";
+
+/// The length of a delegation id in bytes.
+pub const ID_LEN: usize = 32;
+
+/// A hash of the message a delegation's issuer signs, without the signature.
+///
+/// Signing the same delegation again, for example after a restore or with a
+/// signer that uses fresh nonces, keeps its id. The signed message starts
+/// with the version's domain separation tag, so ids of two versions differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct DelegationId([u8; ID_LEN]);
+
+impl DelegationId {
+    /// Returns the id of a delegation whose issuer signs `signed_message`.
+    pub fn from_signed_message(signed_message: &[u8]) -> Self {
+        Self(blake3::derive_key(ID_CONTEXT, signed_message))
+    }
+
+    /// Returns the id from its bytes.
+    pub const fn from_bytes(bytes: [u8; ID_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the bytes of the id.
+    pub const fn as_bytes(&self) -> &[u8; ID_LEN] {
+        &self.0
+    }
+}
+
+impl<C> From<&Delegation<C>> for DelegationId {
+    fn from(delegation: &Delegation<C>) -> Self {
+        Self::from_signed_message(&delegation.signed_message())
+    }
+}
+
+impl<C> From<&UnverifiedDelegation<C>> for DelegationId {
+    fn from(delegation: &UnverifiedDelegation<C>) -> Self {
+        Self::from_signed_message(&delegation.signed_message())
+    }
+}
+
+impl<C> From<&UnsignedDelegation<C>> for DelegationId {
+    fn from(delegation: &UnsignedDelegation<C>) -> Self {
+        Self::from_signed_message(&delegation.signed_message())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::{Signer, SigningKey};
+    use rcan::{CapabilityOrigin, Expires};
+
+    use super::*;
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    #[test]
+    fn two_signatures_of_one_delegation_share_its_id() {
+        let unsigned = UnsignedDelegation::new(
+            key(0).verifying_key(),
+            key(1).verifying_key(),
+            CapabilityOrigin::Issuer,
+            &7u32,
+            Expires::Never,
+        );
+        let signed = unsigned
+            .clone()
+            .with_signature(key(0).sign(&unsigned.signed_message()));
+        let encoded = signed.unwrap().encode();
+        let mut other_signature = encoded.clone();
+        let tail = other_signature.len() - 1;
+        other_signature[tail] ^= 1;
+        let first = Delegation::<u32>::decode_unverified(&encoded).unwrap();
+        let second = Delegation::<u32>::decode_unverified(&other_signature).unwrap();
+        assert_ne!(first.signature(), second.signature());
+        assert_eq!(DelegationId::from(&first), DelegationId::from(&second));
+        assert_eq!(DelegationId::from(&first), DelegationId::from(&unsigned));
+    }
+
+    #[test]
+    fn the_id_covers_every_field() {
+        let issue = |audience: u8, capability: u32| {
+            Delegation::issue(
+                &key(0),
+                key(audience).verifying_key(),
+                &capability,
+                Expires::Never,
+            )
+        };
+        let id = DelegationId::from(&issue(1, 7));
+        assert_ne!(id, DelegationId::from(&issue(2, 7)));
+        assert_ne!(id, DelegationId::from(&issue(1, 8)));
+    }
+
+    #[test]
+    fn the_id_is_pinned() {
+        let delegation = Delegation::issue(&key(0), key(1).verifying_key(), &7u32, Expires::Never);
+        assert_eq!(
+            hex::encode(DelegationId::from(&delegation).as_bytes()),
+            "6f82318fcff169bb3259f886121a8abdb0ae15eda5262bc652a5a79767524141"
+        );
+    }
+}

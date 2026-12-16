@@ -1,0 +1,29 @@
+[package]
+name = "rcan-util"
+version = "0.1.0"
+edition = "2021"
+description = "Chains, lattices, revocations and policies on top of rcan delegations"
+license = "MIT OR Apache-2.0"
+authors = ["dignifiedquire <me@dignifiedquire.com>"]
+repository = "https://github.com/n0-computer/rcan"
+
+rust-version = "1.91"
+
+[dependencies]
+blake3 = "1.8"
+ed25519-dalek = { version = ">=3.0.0-rc.0,<4.0.0", features = ["serde"] }
+n0-error = "1"
+n0-future = "0.3.2"
+rcan = { version = "0.4.1", path = ".." }
+serde = { version = "1.0.217", features = ["derive"] }
+
+[features]
+# Helpers for tests of applications: seeded keys and the lattice laws.
+testing = []
+
+[dev-dependencies]
+assert_matches = "1.5.0"
+hex = "0.4.3"
+postcard = { version = "1.1.1", default-features = false, features = ["use-std"] }
+proptest = "1.11"
+rcan-util = { path = ".", features = ["testing"] }
