@@ -102,11 +102,23 @@ mod tests {
     }
 
     #[test]
-    fn the_id_is_pinned() {
-        let delegation = Delegation::issue(&key(0), key(1).verifying_key(), &7u32, Expires::Never);
-        assert_eq!(
-            hex::encode(DelegationId::from(&delegation).as_bytes()),
-            "6f82318fcff169bb3259f886121a8abdb0ae15eda5262bc652a5a79767524141"
-        );
+    fn the_ids_equal_the_v2_vectors() {
+        let mut checked = 0;
+        let mut bytes = Vec::new();
+        for line in include_str!("../../src/vectors/v2.txt").lines() {
+            if let Some(hex) = line.strip_prefix("delegation = ") {
+                bytes = hex::decode(hex).unwrap();
+            }
+            let Some(id) = line.strip_prefix("id = ") else {
+                continue;
+            };
+            let Ok(delegation) = Delegation::<rcan::OpaqueCapability>::decode_unverified(&bytes)
+            else {
+                continue;
+            };
+            assert_eq!(hex::encode(DelegationId::from(&delegation).as_bytes()), id);
+            checked += 1;
+        }
+        assert_eq!(checked, 10);
     }
 }

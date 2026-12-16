@@ -650,7 +650,6 @@ const V2_VECTORS: &str = include_str!("vectors/v2.txt");
 struct Vector {
     name: &'static str,
     bytes: Vec<u8>,
-    id: &'static str,
     verdict: &'static str,
 }
 
@@ -666,12 +665,11 @@ fn v2_vectors() -> Vec<Vector> {
         let Some(bytes) = line.strip_prefix("delegation = ") else {
             continue;
         };
-        let id = lines.next().unwrap().strip_prefix("id = ").unwrap();
+        lines.next().unwrap().strip_prefix("id = ").unwrap();
         let verdict = lines.next().unwrap().strip_prefix("verdict = ").unwrap();
         vectors.push(Vector {
             name,
             bytes: hex::decode(bytes).unwrap(),
-            id,
             verdict,
         });
     }
@@ -699,8 +697,6 @@ fn v2_vectors_decode_to_their_verdicts() {
             continue;
         };
         assert_eq!(delegation.encode(), vector.bytes, "{}", vector.name);
-        let id = blake3::hash(&delegation.signed_message());
-        assert_eq!(id.to_hex().as_str(), vector.id, "{}", vector.name);
     }
 }
 

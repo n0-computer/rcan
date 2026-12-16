@@ -804,7 +804,6 @@ name = "rcan"
 version = "0.4.1"
 dependencies = [
  "assert_matches",
- "blake3",
  "data-encoding",
  "data-encoding-macro",
  "derive_more",
