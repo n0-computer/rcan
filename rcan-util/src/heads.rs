@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use n0_error::{e, stack_error};
 use rcan::{
     v3::{
-        Auth, Delegation, Key, PublicKey, SecretKey, SignError, Signature, UnverifiedDelegation,
-        VerifyError, ENCODED_KEY_LEN, SCOPE_LEN,
+        Auth, Delegation, Header, Key, PublicKey, SecretKey, SignError, Signature, VerifyError,
+        ENCODED_KEY_LEN, SCOPE_LEN,
     },
     DecodeError,
 };
@@ -191,30 +191,50 @@ pub struct Proof {
     pub mmr: mmr::Proof,
 }
 
-/// The head and seq covering a detached delegation of a [`Bundle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cover {
-    /// The index of the head in [`Bundle::heads`].
-    pub head: u32,
-    /// The position of the delegation's id in the signer's log.
-    pub seq: u64,
+/// A detached delegation of a [`Bundle`] with the verified head covering it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoveredHeader {
+    header: Header,
+    head: u32,
+    seq: u64,
 }
 
-/// A delegation of a [`Bundle`] with the head covering it, `None` for an inline signature.
+impl CoveredHeader {
+    /// Returns the header of the delegation.
+    pub fn header(&self) -> &Header {
+        &self.header
+    }
+
+    /// Returns the index of the head in [`Bundle::heads`].
+    pub fn head(&self) -> u32 {
+        self.head
+    }
+
+    /// Returns the position of the delegation's id in the signer's log.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+/// A verified delegation of a [`Bundle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BundleItem {
-    /// The delegation.
-    pub delegation: Delegation,
-    /// The head and seq covering it, if it is detached.
-    pub cover: Option<Cover>,
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a verified item is matched at once"
+)]
+pub enum BundleItem {
+    /// A delegation with a verified inline signature.
+    Inline(Delegation),
+    /// A detached delegation covered by a head.
+    Covered(CoveredHeader),
 }
 
 /// Delegations with what authenticates them: heads, public keys and proofs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundle {
-    /// The delegations.
+    /// The bytes of the delegations, inline or detached.
     #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_BUNDLE_DELEGATIONS>")]
-    pub delegations: Vec<UnverifiedDelegation>,
+    pub delegations: Vec<Vec<u8>>,
     /// The heads covering the detached delegations.
     #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_BUNDLE_HEADS>")]
     pub heads: Vec<SignerHead>,
@@ -269,21 +289,17 @@ impl Bundle {
         }
         let entries = self.delegations.iter().zip(&self.proofs).enumerate();
         let mut verified = Vec::with_capacity(self.delegations.len());
-        for (at, (delegation, proof)) in entries {
-            let item = match delegation.auth() {
+        for (at, (bytes, proof)) in entries {
+            let unverified = |source| e!(BundleError::Unverified { at, source });
+            let (header, auth) = Header::decode_with_auth(bytes)
+                .map_err(|source| unverified(VerifyError::from(source)))?;
+            let item = match auth {
                 Auth::Inline(_) => {
-                    let key = public(at, delegation.header().issuer())?;
-                    let delegation = delegation
-                        .clone()
-                        .verify(&key)
-                        .map_err(|source| e!(BundleError::Unverified { at, source }))?;
-                    BundleItem {
-                        delegation,
-                        cover: None,
-                    }
+                    let key = public(at, header.issuer())?;
+                    BundleItem::Inline(Delegation::decode(bytes, &key).map_err(unverified)?)
                 }
                 Auth::Detached => self
-                    .cover(delegation, proof.as_ref())
+                    .cover(header, proof.as_ref())
                     .ok_or_else(|| e!(BundleError::Uncovered { at }))?,
             };
             verified.push(item);
@@ -310,23 +326,19 @@ impl Bundle {
         Ok(())
     }
 
-    /// Returns the delegation if `proof` shows it under a verified head by its issuer.
-    fn cover(
-        &self,
-        delegation: &UnverifiedDelegation,
-        proof: Option<&Proof>,
-    ) -> Option<BundleItem> {
+    /// Returns the header as covered if `proof` shows it under a verified head by its issuer.
+    fn cover(&self, header: Header, proof: Option<&Proof>) -> Option<BundleItem> {
         let proof = proof?;
         let head = self.heads.get(usize::try_from(proof.head).ok()?)?;
-        let id = DelegationId::from(delegation.header());
-        let is_covered = head.signer() == delegation.header().issuer()
-            && head.covers(proof.seq, &id, &proof.mmr);
-        is_covered.then(|| BundleItem {
-            delegation: delegation.clone().assume_verified(),
-            cover: Some(Cover {
+        let id = DelegationId::from(&header);
+        let is_covered =
+            head.signer() == header.issuer() && head.covers(proof.seq, &id, &proof.mmr);
+        is_covered.then(|| {
+            BundleItem::Covered(CoveredHeader {
+                header,
                 head: proof.head,
                 seq: proof.seq,
-            }),
+            })
         })
     }
 }
@@ -371,7 +383,7 @@ pub enum BundleError {
         /// The index of the second head.
         second: usize,
     },
-    /// A head or an inline delegation does not verify.
+    /// A head or a delegation does not decode or verify.
     #[error("head or delegation {at} does not verify")]
     Unverified {
         /// The index of the head or delegation in its list.

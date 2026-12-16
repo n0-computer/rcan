@@ -9,7 +9,6 @@
 )]
 
 mod bounded;
-mod cache;
 mod chain;
 mod chains;
 mod commitment;
@@ -29,11 +28,10 @@ mod tests;
 
 #[cfg(feature = "heads")]
 pub use self::heads::{
-    Bundle, BundleError, BundleItem, Cover, Proof, SignerHead, SignerLog, MAX_BUNDLE_DELEGATIONS,
-    MAX_BUNDLE_HEADS, MAX_BUNDLE_KEYS,
+    Bundle, BundleError, BundleItem, CoveredHeader, Proof, SignerHead, SignerLog,
+    MAX_BUNDLE_DELEGATIONS, MAX_BUNDLE_HEADS, MAX_BUNDLE_KEYS,
 };
 pub use self::{
-    cache::verify_once,
     chain::{Chain, ChainError, MAX_DEPTH},
     chains::{Chains, SessionChain},
     commitment::{Commitment, CommitmentError, DIGEST_LEN},

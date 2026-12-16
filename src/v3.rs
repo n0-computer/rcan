@@ -401,6 +401,18 @@ pub enum Auth {
     Detached,
 }
 
+impl Auth {
+    fn encode_into(&self, out: &mut impl Extend<u8>) {
+        match self {
+            Auth::Inline(signature) => {
+                out.extend(std::iter::once(AUTH_INLINE));
+                signature.encode_into(out);
+            }
+            Auth::Detached => out.extend(std::iter::once(AUTH_DETACHED)),
+        }
+    }
+}
+
 /// The signed part of a v3 delegation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header<C = OpaqueCapability> {
@@ -494,6 +506,14 @@ impl<C> Header<C> {
         out.extend(self.capability_bytes.iter().copied());
     }
 
+    /// Returns the bytes of a delegation of this header authenticated by `auth`.
+    pub fn encode_with_auth(&self, auth: &Auth) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.encode_into(&mut out);
+        auth.encode_into(&mut out);
+        out
+    }
+
     fn with_capability_type<D>(self) -> Header<D> {
         Header {
             issuer: self.issuer,
@@ -515,6 +535,30 @@ impl<C: CapabilityEncoding> Header<C> {
     /// Returns [`DecodeError::WrongCapability`] if the bytes are not a `C`.
     pub fn capability(&self) -> Result<C, DecodeError> {
         C::decode(&self.capability_bytes)
+    }
+
+    /// Decodes the bytes of a delegation into its header and its authentication, checking neither.
+    ///
+    /// A detached delegation is its header: a signature over many delegations
+    /// authenticates it elsewhere. [`Delegation::decode`] checks an inline signature.
+    ///
+    /// # Errors
+    ///
+    /// If the bytes are not a v3 delegation whose capability is a `C`, or bytes follow it.
+    pub fn decode_with_auth(bytes: &[u8]) -> Result<(Self, Auth), DecodeError> {
+        let mut buf = bytes;
+        let header = Self::take(&mut buf)?;
+        let auth = match take_chunk::<1>(&mut buf)? {
+            [AUTH_INLINE] => Auth::Inline(Signature::take(&mut buf, header.issuer.suite)?),
+            [AUTH_DETACHED] => Auth::Detached,
+            [tag] => return Err(DecodeError::malformed(format!("unknown auth tag {tag}"))),
+        };
+        if !buf.is_empty() {
+            return Err(DecodeError::malformed(
+                "trailing bytes after the delegation",
+            ));
+        }
+        Ok((header, auth))
     }
 
     /// Takes a header, its version byte included, from the front of `buf`.
@@ -588,11 +632,11 @@ impl<C> Header<C> {
     }
 }
 
-/// A v3 delegation whose authentication was checked.
+/// A v3 delegation with a verified inline signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delegation<C = OpaqueCapability> {
     header: Header<C>,
-    auth: Auth,
+    signature: Signature,
 }
 
 impl<C> Delegation<C> {
@@ -601,9 +645,9 @@ impl<C> Delegation<C> {
         &self.header
     }
 
-    /// Returns how the delegation is authenticated.
-    pub fn auth(&self) -> &Auth {
-        &self.auth
+    /// Returns the issuer's signature.
+    pub fn signature(&self) -> &Signature {
+        &self.signature
     }
 
     /// Returns the bytes of the delegation.
@@ -616,102 +660,34 @@ impl<C> Delegation<C> {
     /// Appends the bytes of the delegation to `out`.
     pub fn encode_into(&self, out: &mut impl Extend<u8>) {
         self.header.encode_into(out);
-        match &self.auth {
-            Auth::Inline(signature) => {
-                out.extend(std::iter::once(AUTH_INLINE));
-                signature.encode_into(out);
-            }
-            Auth::Detached => out.extend(std::iter::once(AUTH_DETACHED)),
-        }
+        out.extend(std::iter::once(AUTH_INLINE));
+        self.signature.encode_into(out);
     }
 
     /// Returns the delegation with an opaque capability.
     pub fn into_opaque(self) -> Delegation {
         Delegation {
             header: self.header.with_capability_type(),
-            auth: self.auth,
+            signature: self.signature,
         }
     }
 }
 
 impl<C: CapabilityEncoding> Delegation<C> {
-    /// Decodes a delegation without checking its authentication.
-    ///
-    /// # Errors
-    ///
-    /// If the bytes are not a v3 delegation whose capability is a `C`, or bytes follow it.
-    pub fn decode_unverified(bytes: &[u8]) -> Result<UnverifiedDelegation<C>, DecodeError> {
-        let (delegation, rest) = Self::decode_prefix(bytes)?;
-        if !rest.is_empty() {
-            return Err(DecodeError::malformed(
-                "trailing bytes after the delegation",
-            ));
-        }
-        Ok(delegation)
-    }
-
-    /// Decodes a delegation from the front of `bytes`, and returns it with the bytes after it.
-    ///
-    /// # Errors
-    ///
-    /// If the bytes do not start with a v3 delegation whose capability is a `C`.
-    pub fn decode_prefix(bytes: &[u8]) -> Result<(UnverifiedDelegation<C>, &[u8]), DecodeError> {
-        let mut buf = bytes;
-        let header = Header::take(&mut buf)?;
-        let auth = match take_chunk::<1>(&mut buf)? {
-            [AUTH_INLINE] => Auth::Inline(Signature::take(&mut buf, header.issuer.suite)?),
-            [AUTH_DETACHED] => Auth::Detached,
-            [tag] => return Err(DecodeError::malformed(format!("unknown auth tag {tag}"))),
-        };
-        Ok((UnverifiedDelegation(Delegation { header, auth }), buf))
-    }
-}
-
-/// A decoded v3 delegation whose authentication is not checked yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnverifiedDelegation<C = OpaqueCapability>(Delegation<C>);
-
-impl<C> UnverifiedDelegation<C> {
-    /// Returns the signed part, not authenticated.
-    pub fn header(&self) -> &Header<C> {
-        &self.0.header
-    }
-
-    /// Returns how the delegation claims to be authenticated.
-    pub fn auth(&self) -> &Auth {
-        &self.0.auth
-    }
-
-    /// Returns the bytes of the delegation.
-    pub fn encode(&self) -> Vec<u8> {
-        self.0.encode()
-    }
-
-    /// Verifies the inline signature with `issuer`, the issuer's public key.
+    /// Decodes a delegation and verifies its inline signature with `issuer`, the issuer's key.
     ///
     /// For an Ed25519 issuer, [`Key::public_key`] returns that key.
     ///
     /// # Errors
     ///
-    /// If `issuer` is not the issuer's key, the delegation is detached, or the
-    /// signature does not verify.
-    pub fn verify(self, issuer: &PublicKey) -> Result<Delegation<C>, VerifyError> {
-        if issuer.key() != self.0.header.issuer {
-            return Err(e!(VerifyError::WrongKey));
-        }
-        let Auth::Inline(signature) = &self.0.auth else {
+    /// If the bytes do not decode, `issuer` is not the issuer's key, the
+    /// delegation is detached, or the signature does not verify.
+    pub fn decode(bytes: &[u8], issuer: &PublicKey) -> Result<Self, VerifyError> {
+        let (header, auth) = Header::decode_with_auth(bytes)?;
+        let Auth::Inline(signature) = auth else {
             return Err(e!(VerifyError::Detached));
         };
-        issuer.verify(&self.0.header.signed_message(), signature)?;
-        Ok(self.0)
-    }
-
-    /// Returns the delegation without checking its authentication.
-    ///
-    /// Use it only for a delegation authenticated before, or covered by a
-    /// signature over many delegations that was checked.
-    pub fn assume_verified(self) -> Delegation<C> {
-        self.0
+        UnsignedDelegation(header).with_signature(signature, issuer)
     }
 }
 
@@ -739,8 +715,7 @@ impl<C> UnverifiedDelegation<C> {
 /// .unwrap();
 /// let bytes = unsigned.sign(&issuer).unwrap().encode();
 ///
-/// let unverified = Delegation::<u32>::decode_unverified(&bytes).unwrap();
-/// let delegation = unverified.verify(&issuer.public()).unwrap();
+/// let delegation = Delegation::<u32>::decode(&bytes, &issuer.public()).unwrap();
 /// assert_eq!(delegation.header().capability().unwrap(), 7);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -800,7 +775,7 @@ impl<C> UnsignedDelegation<C> {
         let signature = key.sign(&self.signed_message())?;
         Ok(Delegation {
             header: self.0,
-            auth: Auth::Inline(signature),
+            signature,
         })
     }
 
@@ -814,53 +789,27 @@ impl<C> UnsignedDelegation<C> {
         signature: Signature,
         issuer: &PublicKey,
     ) -> Result<Delegation<C>, VerifyError> {
-        UnverifiedDelegation(Delegation {
-            header: self.0,
-            auth: Auth::Inline(signature),
-        })
-        .verify(issuer)
-    }
-
-    /// Returns the delegation without a signature, for a signature over many delegations.
-    pub fn detach(self) -> UnverifiedDelegation<C> {
-        UnverifiedDelegation(Delegation {
-            header: self.0,
-            auth: Auth::Detached,
-        })
-    }
-}
-
-/// A delegation of either version, as decoded from bytes of either.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a decoded delegation is matched at once"
-)]
-pub enum AnyDelegation<C = OpaqueCapability> {
-    /// A v2 delegation.
-    V2(crate::UnverifiedDelegation<C>),
-    /// A v3 delegation.
-    V3(UnverifiedDelegation<C>),
-}
-
-impl<C: CapabilityEncoding> AnyDelegation<C> {
-    /// Decodes a delegation of either version, by its first byte.
-    ///
-    /// # Errors
-    ///
-    /// The errors of the version's decoder.
-    pub fn decode_unverified(bytes: &[u8]) -> Result<Self, DecodeError> {
-        match bytes.first() {
-            Some(&VERSION) => Delegation::decode_unverified(bytes).map(Self::V3),
-            _ => crate::Delegation::decode_unverified(bytes).map(Self::V2),
+        if issuer.key() != self.0.issuer {
+            return Err(e!(VerifyError::WrongKey));
         }
+        issuer.verify(&self.0.signed_message(), &signature)?;
+        Ok(Delegation {
+            header: self.0,
+            signature,
+        })
     }
 }
 
 /// Errors produced when a v3 delegation is verified.
-#[stack_error(derive, add_meta)]
+#[stack_error(derive, add_meta, from_sources)]
 #[non_exhaustive]
 pub enum VerifyError {
+    /// The bytes are not a v3 delegation.
+    #[error(transparent)]
+    Decode {
+        /// The decode error.
+        source: DecodeError,
+    },
     /// The key given is not the issuer's.
     #[error("the key is not the issuer's")]
     WrongKey,

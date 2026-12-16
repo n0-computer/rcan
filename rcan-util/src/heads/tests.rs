@@ -26,13 +26,20 @@ fn setup_unsigned(issuer: &SecretKey, audience: u8) -> UnsignedDelegation {
     .unwrap()
 }
 
-fn setup_log(issuer: &SecretKey, count: u8) -> (SignerLog, Vec<UnverifiedDelegation>) {
+fn setup_detached(issuer: &SecretKey, audience: u8) -> Vec<u8> {
+    setup_unsigned(issuer, audience)
+        .header()
+        .encode_with_auth(&Auth::Detached)
+}
+
+fn setup_log(issuer: &SecretKey, count: u8) -> (SignerLog, Vec<Vec<u8>>) {
     let mut log = SignerLog::default();
     let mut delegations = Vec::new();
     for audience in 1..=count {
-        let detached = setup_unsigned(issuer, audience).detach();
-        log.push(DelegationId::from(detached.header()));
-        delegations.push(detached);
+        log.push(DelegationId::from(
+            setup_unsigned(issuer, audience).header(),
+        ));
+        delegations.push(setup_detached(issuer, audience));
     }
     (log, delegations)
 }
@@ -60,8 +67,14 @@ fn detached_delegations_under_a_head_verify_with_their_cover() {
     let verified = bundle.verify(&SCOPE).unwrap();
     assert_eq!(verified.len(), 5);
     for (seq, item) in (1..).zip(&verified) {
-        assert_eq!(item.delegation.auth(), &Auth::Detached);
-        assert_eq!(item.cover, Some(Cover { head: 0, seq }));
+        let BundleItem::Covered(covered) = item else {
+            panic!("an inline item");
+        };
+        assert_eq!((covered.head(), covered.seq()), (0, seq));
+        assert_eq!(
+            &covered.header().encode_with_auth(&Auth::Detached),
+            &bundle.delegations[usize::try_from(seq).unwrap() - 1]
+        );
     }
 }
 
@@ -148,8 +161,10 @@ fn an_older_head_covers_only_its_prefix() {
     let issuer = ed25519(0);
     let (log, delegations) = setup_log(&issuer, 4);
     let mut older = SignerLog::default();
-    for delegation in &delegations[..3] {
-        older.push(DelegationId::from(delegation.header()));
+    for audience in 1..=3 {
+        older.push(DelegationId::from(
+            setup_unsigned(&issuer, audience).header(),
+        ));
     }
     let bundle = Bundle {
         delegations: vec![delegations[1].clone(), delegations[3].clone()],
@@ -177,7 +192,7 @@ fn an_older_head_covers_only_its_prefix() {
 #[test]
 fn a_delegation_outside_the_log_is_uncovered() {
     let mut bundle = setup_bundle(&ed25519(0), 3);
-    bundle.delegations[2] = setup_unsigned(&ed25519(0), 9).detach();
+    bundle.delegations[2] = setup_detached(&ed25519(0), 9);
     assert_matches!(
         bundle.verify(&SCOPE).unwrap_err(),
         BundleError::Uncovered { at: 2, .. }
@@ -240,20 +255,13 @@ fn a_list_past_its_bound_is_refused() {
 fn an_inline_delegation_needs_no_proof() {
     let issuer = ed25519(0);
     let inline = setup_unsigned(&issuer, 1).sign(&issuer).unwrap();
-    let encoded = inline.encode();
     let bundle = Bundle {
-        delegations: vec![rcan::v3::Delegation::decode_unverified(&encoded).unwrap()],
+        delegations: vec![inline.encode()],
         proofs: vec![None],
         ..Bundle::default()
     };
     let verified = bundle.verify(&SCOPE).unwrap();
-    assert_eq!(
-        verified,
-        vec![BundleItem {
-            delegation: inline,
-            cover: None
-        }]
-    );
+    assert_eq!(verified, vec![BundleItem::Inline(inline)]);
 }
 
 #[test]

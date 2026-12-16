@@ -24,62 +24,40 @@ fn setup_unsigned(issuer: &SecretKey, audience: Key, origin: Origin) -> Unsigned
     .unwrap()
 }
 
-fn verify(delegation: UnverifiedDelegation) -> Result<Delegation, VerifyError> {
-    let issuer = delegation.header().issuer().public_key().unwrap();
-    delegation.verify(&issuer)
-}
-
 #[test]
 fn an_ed25519_delegation_round_trips() {
     let issuer = ed25519(0);
     let delegation = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&issuer)
         .unwrap();
-    let decoded = Delegation::<OpaqueCapability>::decode_unverified(&delegation.encode()).unwrap();
-    assert_eq!(verify(decoded).unwrap(), delegation);
+    let decoded = Delegation::decode(&delegation.encode(), &issuer.public()).unwrap();
+    assert_eq!(decoded, delegation);
 }
 
 #[test]
 fn a_detached_delegation_has_no_signature() {
     let issuer = ed25519(0);
-    let detached = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer).detach();
-    let encoded = detached.encode();
-    let decoded = Delegation::<OpaqueCapability>::decode_unverified(&encoded).unwrap();
-    assert_eq!(decoded, detached);
-    assert_matches!(verify(decoded).unwrap_err(), VerifyError::Detached { .. });
+    let unsigned = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer);
+    let encoded = unsigned.header().encode_with_auth(&Auth::Detached);
+    let decoded = Header::decode_with_auth(&encoded).unwrap();
+    assert_eq!(&decoded, &(unsigned.header().clone(), Auth::Detached));
+    let err = Delegation::<OpaqueCapability>::decode(&encoded, &issuer.public()).unwrap_err();
+    assert_matches!(err, VerifyError::Detached { .. });
 }
 
 #[test]
-fn verify_refuses_a_key_that_is_not_the_issuers() {
+fn decode_refuses_a_key_that_is_not_the_issuers() {
     let issuer = ed25519(0);
     let delegation = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&issuer)
         .unwrap();
-    let decoded = Delegation::<OpaqueCapability>::decode_unverified(&delegation.encode()).unwrap();
-    let err = decoded.verify(&ed25519(1).public()).unwrap_err();
+    let encoded = delegation.encode();
+    let err = Delegation::<OpaqueCapability>::decode(&encoded, &ed25519(1).public()).unwrap_err();
     assert_matches!(err, VerifyError::WrongKey { .. });
     let err = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&ed25519(2))
         .unwrap_err();
     assert_matches!(err, SignError::WrongKey { .. });
-}
-
-#[test]
-fn any_delegation_dispatches_on_the_version() {
-    let v2 = crate::Delegation::issue(
-        &SigningKey::from_bytes(&[0; 32]),
-        SigningKey::from_bytes(&[1; 32]).verifying_key(),
-        &opaque(&[1]),
-        Expires::Never,
-    );
-    let decoded = AnyDelegation::<OpaqueCapability>::decode_unverified(&v2.encode()).unwrap();
-    assert_matches!(decoded, AnyDelegation::V2(_));
-    let issuer = ed25519(0);
-    let v3 = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
-        .sign(&issuer)
-        .unwrap();
-    let decoded = AnyDelegation::<OpaqueCapability>::decode_unverified(&v3.encode()).unwrap();
-    assert_matches!(decoded, AnyDelegation::V3(_));
 }
 
 #[test]
@@ -127,8 +105,8 @@ fn the_sizes_of_v3_delegations() {
     assert_eq!(inline(owner.clone()), 185);
     let setup_detached_len = |origin| {
         setup_unsigned(&issuer, audience, origin)
-            .detach()
-            .encode()
+            .header()
+            .encode_with_auth(&Auth::Detached)
             .len()
     };
     assert_eq!(setup_detached_len(Origin::Issuer), 88);
@@ -173,26 +151,10 @@ fn an_unsigned_delegation_refuses_what_a_decoder_refuses() {
 }
 
 #[test]
-fn a_detached_delegation_encodes_without_assuming_it_verified() {
-    let detached = setup_unsigned(&ed25519(0), ed25519(1).public().key(), Origin::Issuer).detach();
-    let decoded = Delegation::<OpaqueCapability>::decode_unverified(&detached.encode()).unwrap();
-    assert_eq!(decoded, detached);
-}
-
-#[test]
-fn a_public_key_and_a_delegation_survive_serde() {
+fn a_public_key_survives_serde() {
     let key = ed25519(3).public();
     let encoded = postcard::to_stdvec(&key).unwrap();
     assert_eq!(postcard::from_bytes::<PublicKey>(&encoded).unwrap(), key);
-    let detached = setup_unsigned(&ed25519(0), key.key(), Origin::Issuer).detach();
-    let encoded = postcard::to_stdvec(&detached).unwrap();
-    let decoded: UnverifiedDelegation = postcard::from_bytes(&encoded).unwrap();
-    assert_eq!(decoded, detached);
-}
-
-#[test]
-fn any_delegation_refuses_empty_input() {
-    assert!(AnyDelegation::<OpaqueCapability>::decode_unverified(&[]).is_err());
 }
 
 proptest::proptest! {
@@ -217,15 +179,15 @@ proptest::proptest! {
         )
         .unwrap();
         let encoded = if is_detached {
-            unsigned.detach().encode()
+            unsigned.header().encode_with_auth(&Auth::Detached)
         } else {
             unsigned.sign(&issuer).unwrap().encode()
         };
-        let decoded = Delegation::<OpaqueCapability>::decode_unverified(&encoded).unwrap();
-        proptest::prop_assert_eq!(decoded.encode(), encoded.clone());
+        let (header, auth) = Header::<OpaqueCapability>::decode_with_auth(&encoded).unwrap();
+        proptest::prop_assert_eq!(header.encode_with_auth(&auth), encoded.clone());
         for cut in 0..encoded.len() {
             let cut = encoded.get(..cut).unwrap();
-            proptest::prop_assert!(Delegation::<OpaqueCapability>::decode_unverified(cut).is_err());
+            proptest::prop_assert!(Header::<OpaqueCapability>::decode_with_auth(cut).is_err());
         }
     }
 }
@@ -257,19 +219,17 @@ mod vectors {
     }
 
     fn verdict(bytes: &[u8]) -> &'static str {
-        let delegation = match Delegation::<OpaqueCapability>::decode_unverified(bytes) {
-            Ok(delegation) => delegation,
+        let header = match Header::<OpaqueCapability>::decode_with_auth(bytes) {
+            Ok((_, Auth::Detached)) => return "ok: detached",
+            Ok((header, Auth::Inline(_))) => header,
             Err(DecodeError::WeakKey { .. }) => return "refused: weak key",
             Err(_) => return "refused: malformed",
         };
-        if delegation.auth() == &Auth::Detached {
-            return "ok: detached";
-        }
-        let issuer = *delegation.header().issuer();
+        let issuer = *header.issuer();
         let Some(key) = keys().into_iter().find(|key| key.key() == issuer) else {
             return "refused: unknown key";
         };
-        match delegation.verify(&key) {
+        match Delegation::<OpaqueCapability>::decode(bytes, &key) {
             Ok(_) => "ok",
             Err(_) => "refused: signature",
         }
@@ -303,7 +263,7 @@ mod vectors {
             None,
         )
         .unwrap();
-        unsigned.detach().encode()
+        unsigned.header().encode_with_auth(&Auth::Detached)
     }
 
     fn setup_raw_owner(issuer: &SecretKey, audience: Key) -> Vec<u8> {
@@ -311,11 +271,7 @@ mod vectors {
         let mut header = setup_unsigned(issuer, audience, owner).0;
         header.origin = Origin::Owner(issuer.public().key());
         let message = header.signed_message();
-        Delegation {
-            auth: Auth::Inline(issuer.sign(&message).unwrap()),
-            header,
-        }
-        .encode()
+        header.encode_with_auth(&Auth::Inline(issuer.sign(&message).unwrap()))
     }
 
     fn setup_issued_late(issuer: &SecretKey, audience: Key) -> Vec<u8> {
@@ -323,11 +279,7 @@ mod vectors {
         header.expires = Expires::At(10);
         header.issued_at = Some(11);
         let message = header.signed_message();
-        Delegation {
-            auth: Auth::Inline(issuer.sign(&message).unwrap()),
-            header,
-        }
-        .encode()
+        header.encode_with_auth(&Auth::Inline(issuer.sign(&message).unwrap()))
     }
 
     fn flip_bit(mut bytes: Vec<u8>, from_end: usize) -> Vec<u8> {
@@ -447,10 +399,10 @@ mod vectors {
              # id = derive_key(\"rcan delegation id v1\", signed message), rcan-util's DelegationId, when the structure decodes\n",
         );
         for (name, bytes) in cases() {
-            let id = Delegation::<OpaqueCapability>::decode_unverified(&bytes).map(|d| {
+            let id = Header::<OpaqueCapability>::decode_with_auth(&bytes).map(|(header, _)| {
                 hex::encode(blake3::derive_key(
                     DELEGATION_ID_CONTEXT,
-                    &d.header().signed_message(),
+                    &header.signed_message(),
                 ))
             });
             writeln!(out, "\n# {name}").unwrap();
