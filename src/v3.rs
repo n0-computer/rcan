@@ -29,6 +29,7 @@ use crate::{
 
 #[cfg(feature = "pq")]
 pub mod pq;
+mod ser;
 #[cfg(test)]
 mod tests;
 
@@ -42,7 +43,7 @@ pub const DST: &[u8] = b"rcan-3-delegation";
 pub const KEY_LEN: usize = 32;
 
 /// The length of a key with its suite byte.
-pub const ENCODED_KEY_LEN: usize = 1 + KEY_LEN;
+pub const ENCODED_KEY_LEN: usize = size_of::<Suite>() + KEY_LEN;
 
 /// The length of an auto delegation's scope.
 pub const SCOPE_LEN: usize = 32;
@@ -74,6 +75,8 @@ pub const MLDSA65_P384_SIGNATURE_LEN: usize = MLDSA65_SIGNATURE_LEN + P384_SIGNA
 /// The BLAKE3 key derivation context of a key id.
 const KEY_ID_CONTEXT: &str = "rcan-3 key id";
 
+const SUITE_ED25519: u8 = 0x01;
+const SUITE_MLDSA65_P384: u8 = 0x02;
 const ORIGIN_ISSUER: u8 = 0;
 const ORIGIN_OWNER: u8 = 1;
 const ORIGIN_AUTO: u8 = 2;
@@ -85,13 +88,13 @@ const AUTH_INLINE: u8 = 0;
 const AUTH_DETACHED: u8 = 1;
 
 /// A signature scheme a key belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Suite {
     /// Ed25519, checked with `verify_strict`.
-    Ed25519 = 0x01,
+    Ed25519 = SUITE_ED25519,
     /// The composite of ML-DSA-65 and ECDSA P-384 over SHA-512 of RFC 10073.
-    MlDsa65P384 = 0x02,
+    MlDsa65P384 = SUITE_MLDSA65_P384,
 }
 
 impl Suite {
@@ -113,15 +116,15 @@ impl Suite {
 
     fn take(buf: &mut &[u8]) -> Result<Self, DecodeError> {
         match take_chunk::<1>(buf)? {
-            [0x01] => Ok(Suite::Ed25519),
-            [0x02] => Ok(Suite::MlDsa65P384),
+            [SUITE_ED25519] => Ok(Suite::Ed25519),
+            [SUITE_MLDSA65_P384] => Ok(Suite::MlDsa65P384),
             [suite] => Err(DecodeError::malformed(format!("unknown suite {suite:#x}"))),
         }
     }
 }
 
 /// A suite and 32 bytes: an Ed25519 public key, or the key id of a larger key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key {
     suite: Suite,
     bytes: [u8; KEY_LEN],
@@ -159,9 +162,10 @@ impl Key {
     /// Returns the suite byte and the 32 bytes of the key, as a delegation writes them.
     pub fn encode(&self) -> [u8; ENCODED_KEY_LEN] {
         let mut out = [0u8; ENCODED_KEY_LEN];
-        let (suite, bytes) = out.split_at_mut(1);
-        suite.fill(self.suite as u8);
-        bytes.copy_from_slice(&self.bytes);
+        let bytes = std::iter::once(self.suite as u8).chain(self.bytes);
+        for (slot, byte) in out.iter_mut().zip(bytes) {
+            *slot = byte;
+        }
         out
     }
 
@@ -181,18 +185,27 @@ impl Key {
     /// Takes a key, refusing a non-canonical or small-order Ed25519 key.
     fn take(buf: &mut &[u8]) -> Result<Self, DecodeError> {
         let suite = Suite::take(buf)?;
-        let bytes = *take_chunk::<KEY_LEN>(buf)?;
-        if suite == Suite::Ed25519 {
-            let key = VerifyingKey::from_bytes(&bytes)
+        let key = Self {
+            suite,
+            bytes: *take_chunk::<KEY_LEN>(buf)?,
+        };
+        key.check()?;
+        Ok(key)
+    }
+
+    /// Refuses an Ed25519 key that is not canonical or of small order.
+    fn check(&self) -> Result<(), DecodeError> {
+        if self.suite == Suite::Ed25519 {
+            let key = VerifyingKey::from_bytes(&self.bytes)
                 .map_err(|_| DecodeError::malformed("invalid key"))?;
             check_key(&key)?;
         }
-        Ok(Self { suite, bytes })
+        Ok(())
     }
 }
 
 /// A public key in full, as a verifier needs it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicKey {
     /// An Ed25519 public key.
     Ed25519(VerifyingKey),
@@ -287,7 +300,7 @@ impl PublicKey {
 }
 
 /// A signature of a suite.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signature {
     /// An Ed25519 signature.
     Ed25519(ed25519_dalek::Signature),
@@ -352,21 +365,21 @@ impl SecretKey {
     ///
     /// # Errors
     ///
-    /// Returns [`VerifyError::SigningFailed`] if the signer fails.
-    pub fn sign(&self, message: &[u8]) -> Result<Signature, VerifyError> {
+    /// Returns [`SignError::SignerFailure`] if the signer fails.
+    pub fn sign(&self, message: &[u8]) -> Result<Signature, SignError> {
         match self {
             SecretKey::Ed25519(key) => Ok(Signature::Ed25519(key.sign(message))),
             #[cfg(feature = "pq")]
             SecretKey::MlDsa65P384(key) => key
                 .sign(message)
                 .map(Signature::MlDsa65P384)
-                .ok_or_else(|| e!(VerifyError::SigningFailed)),
+                .ok_or_else(|| e!(SignError::SignerFailure)),
         }
     }
 }
 
 /// Where a delegated capability comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     /// The capability originates with the issuer.
     Issuer,
@@ -380,7 +393,7 @@ pub enum Origin {
 }
 
 /// How a delegation is authenticated.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth {
     /// The issuer's signature follows the header.
     Inline(Signature),
@@ -389,7 +402,7 @@ pub enum Auth {
 }
 
 /// The signed part of a v3 delegation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header<C = OpaqueCapability> {
     issuer: Key,
     audience: Key,
@@ -537,7 +550,7 @@ impl<C: CapabilityEncoding> Header<C> {
             .map_err(|_| DecodeError::malformed("capability length overflow"))?;
         let capability_bytes = take_bytes(buf, len)?;
         C::decode(capability_bytes)?;
-        Ok(Self {
+        let header = Self {
             issuer,
             audience,
             origin,
@@ -545,12 +558,38 @@ impl<C: CapabilityEncoding> Header<C> {
             issued_at,
             capability_bytes: SmallVec::from_slice(capability_bytes),
             capability_type: PhantomData,
-        })
+        };
+        header.check()?;
+        Ok(header)
+    }
+}
+
+impl<C> Header<C> {
+    /// Refuses a weak Ed25519 key, an issue time after the expiry, and an owner that is the issuer.
+    ///
+    /// An owner equal to the issuer would be a second encoding of [`Origin::Issuer`].
+    fn check(&self) -> Result<(), DecodeError> {
+        let owner = match &self.origin {
+            Origin::Owner(owner) if *owner == self.issuer => {
+                return Err(DecodeError::malformed("the owner is the issuer"));
+            }
+            Origin::Owner(owner) => Some(owner),
+            Origin::Issuer | Origin::Auto { .. } => None,
+        };
+        for key in [&self.issuer, &self.audience].into_iter().chain(owner) {
+            key.check()?;
+        }
+        if let (Some(issued_at), Expires::At(expires)) = (self.issued_at, self.expires) {
+            if issued_at > expires {
+                return Err(DecodeError::malformed("issued after the expiry"));
+            }
+        }
+        Ok(())
     }
 }
 
 /// A v3 delegation whose authentication was checked.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delegation<C = OpaqueCapability> {
     header: Header<C>,
     auth: Auth,
@@ -629,7 +668,7 @@ impl<C: CapabilityEncoding> Delegation<C> {
 }
 
 /// A decoded v3 delegation whose authentication is not checked yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnverifiedDelegation<C = OpaqueCapability>(Delegation<C>);
 
 impl<C> UnverifiedDelegation<C> {
@@ -641,6 +680,11 @@ impl<C> UnverifiedDelegation<C> {
     /// Returns how the delegation claims to be authenticated.
     pub fn auth(&self) -> &Auth {
         &self.0.auth
+    }
+
+    /// Returns the bytes of the delegation.
+    pub fn encode(&self) -> Vec<u8> {
+        self.0.encode()
     }
 
     /// Verifies the inline signature with `issuer`, the issuer's public key.
@@ -691,18 +735,24 @@ impl<C> UnverifiedDelegation<C> {
 ///     &7u32,
 ///     Expires::Never,
 ///     None,
-/// );
+/// )
+/// .unwrap();
 /// let bytes = unsigned.sign(&issuer).unwrap().encode();
 ///
 /// let unverified = Delegation::<u32>::decode_unverified(&bytes).unwrap();
 /// let delegation = unverified.verify(&issuer.public()).unwrap();
 /// assert_eq!(delegation.header().capability().unwrap(), 7);
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsignedDelegation<C = OpaqueCapability>(Header<C>);
 
 impl<C: CapabilityEncoding> UnsignedDelegation<C> {
     /// Returns the delegation of `capability` from `issuer` to `audience`, not signed yet.
+    ///
+    /// # Errors
+    ///
+    /// If a decoder would refuse the delegation: for a weak Ed25519 key, an
+    /// owner that is the issuer, or an issue time after the expiry.
     pub fn new(
         issuer: Key,
         audience: Key,
@@ -710,10 +760,10 @@ impl<C: CapabilityEncoding> UnsignedDelegation<C> {
         capability: &C,
         expires: Expires,
         issued_at: Option<u64>,
-    ) -> Self {
+    ) -> Result<Self, DecodeError> {
         let mut capability_bytes = SmallVec::new();
         capability.encode_into(&mut capability_bytes);
-        Self(Header {
+        let header = Header {
             issuer,
             audience,
             origin,
@@ -721,7 +771,9 @@ impl<C: CapabilityEncoding> UnsignedDelegation<C> {
             issued_at,
             capability_bytes,
             capability_type: PhantomData,
-        })
+        };
+        header.check()?;
+        Ok(Self(header))
     }
 }
 
@@ -741,9 +793,9 @@ impl<C> UnsignedDelegation<C> {
     /// # Errors
     ///
     /// If `key` is not the issuer's, or the signer fails.
-    pub fn sign(self, key: &SecretKey) -> Result<Delegation<C>, VerifyError> {
+    pub fn sign(self, key: &SecretKey) -> Result<Delegation<C>, SignError> {
         if key.public().key() != self.0.issuer {
-            return Err(e!(VerifyError::WrongKey));
+            return Err(e!(SignError::WrongKey));
         }
         let signature = key.sign(&self.signed_message())?;
         Ok(Delegation {
@@ -779,7 +831,7 @@ impl<C> UnsignedDelegation<C> {
 }
 
 /// A delegation of either version, as decoded from bytes of either.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
     reason = "a decoded delegation is matched at once"
@@ -805,7 +857,7 @@ impl<C: CapabilityEncoding> AnyDelegation<C> {
     }
 }
 
-/// Errors produced when a v3 delegation is signed or verified.
+/// Errors produced when a v3 delegation is verified.
 #[stack_error(derive, add_meta)]
 #[non_exhaustive]
 pub enum VerifyError {
@@ -821,7 +873,16 @@ pub enum VerifyError {
     /// This build does not check signatures of the key's suite.
     #[error("the suite is not built, enable feature pq")]
     SuiteNotBuilt,
+}
+
+/// Errors produced when a v3 delegation or a message is signed.
+#[stack_error(derive, add_meta)]
+#[non_exhaustive]
+pub enum SignError {
+    /// The key given is not the issuer's.
+    #[error("the key is not the issuer's")]
+    WrongKey,
     /// The signer failed.
-    #[error("signing failed")]
-    SigningFailed,
+    #[error("the signer failed")]
+    SignerFailure,
 }

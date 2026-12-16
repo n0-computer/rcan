@@ -45,6 +45,7 @@ assert_matches = "1.5.0"
 ron = "0.12"
 minicbor-serde = { version = "0.7", features = ["alloc"] }
 serde_json = "1"
+proptest = "1.11"
 
 [workspace]
 members = [".", "rcan-util"]

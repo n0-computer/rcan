@@ -1,8 +1,12 @@
 //! The composite ML-DSA-65 and ECDSA P-384 suite of RFC 10073, `id-MLDSA65-ECDSA-P384-SHA512`.
 //!
 //! Both halves sign `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)`
-//! with an empty `ctx`, ML-DSA with `Label` as its context. The ECDSA half is
-//! a fixed `r || s` with a low `s`, so every signature has a single encoding.
+//! with an empty `ctx`, ML-DSA with `Label` as its context.
+//!
+//! The ECDSA half deviates from RFC 10073: it is a fixed `r || s` and only a
+//! low `s` verifies, so every signature has a single encoding. An RFC
+//! signature verifies here after its DER half is converted and its `s`
+//! normalized, as the test of the RFC's vector does.
 
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use sha2::{Digest, Sha512};
@@ -25,6 +29,9 @@ const EMPTY_CONTEXT: u8 = 0;
 
 /// The length of an ML-DSA seed.
 pub const MLDSA_SEED_LEN: usize = 32;
+
+/// The length of the seed of [`SigningKey::from_seed`].
+pub const SEED_LEN: usize = 32;
 
 /// The length of a P-384 secret scalar.
 pub const ECDSA_SECRET_LEN: usize = 48;
@@ -63,8 +70,8 @@ impl SigningKey {
         })
     }
 
-    /// Returns the key derived from a uniformly random 32-byte `seed`.
-    pub fn from_seed(seed: &[u8; 32]) -> Self {
+    /// Returns the key derived from a uniformly random `seed`.
+    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
         let mldsa_seed = blake3::derive_key(MLDSA_SEED_CONTEXT, seed);
         let mut stream = blake3::Hasher::new_derive_key(ECDSA_SEED_CONTEXT);
         stream.update(seed);

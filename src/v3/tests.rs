@@ -21,6 +21,7 @@ fn setup_unsigned(issuer: &SecretKey, audience: Key, origin: Origin) -> Unsigned
         Expires::Never,
         None,
     )
+    .unwrap()
 }
 
 fn verify(delegation: UnverifiedDelegation) -> Result<Delegation, VerifyError> {
@@ -42,7 +43,7 @@ fn an_ed25519_delegation_round_trips() {
 fn a_detached_delegation_has_no_signature() {
     let issuer = ed25519(0);
     let detached = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer).detach();
-    let encoded = detached.clone().assume_verified().encode();
+    let encoded = detached.encode();
     let decoded = Delegation::<OpaqueCapability>::decode_unverified(&encoded).unwrap();
     assert_eq!(decoded, detached);
     assert_matches!(verify(decoded).unwrap_err(), VerifyError::Detached { .. });
@@ -60,7 +61,7 @@ fn verify_refuses_a_key_that_is_not_the_issuers() {
     let err = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&ed25519(2))
         .unwrap_err();
-    assert_matches!(err, VerifyError::WrongKey { .. });
+    assert_matches!(err, SignError::WrongKey { .. });
 }
 
 #[test]
@@ -125,10 +126,10 @@ fn the_sizes_of_v3_delegations() {
     assert_eq!(inline(Origin::Issuer), 152);
     assert_eq!(inline(owner.clone()), 185);
     let setup_detached_len = |origin| {
-        let delegation = setup_unsigned(&issuer, audience, origin)
+        setup_unsigned(&issuer, audience, origin)
             .detach()
-            .assume_verified();
-        delegation.encode().len()
+            .encode()
+            .len()
     };
     assert_eq!(setup_detached_len(Origin::Issuer), 88);
     assert_eq!(setup_detached_len(owner), 121);
@@ -137,6 +138,96 @@ fn the_sizes_of_v3_delegations() {
         3493,
         "a composite inline delegation"
     );
+}
+
+#[test]
+fn an_unsigned_delegation_refuses_what_a_decoder_refuses() {
+    let issuer = ed25519(0);
+    let audience = ed25519(1).public().key();
+    let mut identity = [0u8; KEY_LEN];
+    identity[0] = 1;
+    let weak = Key {
+        suite: Suite::Ed25519,
+        bytes: identity,
+    };
+    let new = |audience, origin, expires, issued_at| {
+        UnsignedDelegation::new(
+            issuer.public().key(),
+            audience,
+            origin,
+            &opaque(&[]),
+            expires,
+            issued_at,
+        )
+    };
+    let err = new(weak, Origin::Issuer, Expires::Never, None).unwrap_err();
+    assert_matches!(err, DecodeError::WeakKey { .. });
+    let err = new(audience, Origin::Owner(weak), Expires::Never, None).unwrap_err();
+    assert_matches!(err, DecodeError::WeakKey { .. });
+    let owner_is_issuer = Origin::Owner(issuer.public().key());
+    let err = new(audience, owner_is_issuer, Expires::Never, None).unwrap_err();
+    assert_matches!(err, DecodeError::Malformed { .. });
+    let err = new(audience, Origin::Issuer, Expires::At(10), Some(11)).unwrap_err();
+    assert_matches!(err, DecodeError::Malformed { .. });
+    assert!(new(audience, Origin::Issuer, Expires::At(10), Some(10)).is_ok());
+}
+
+#[test]
+fn a_detached_delegation_encodes_without_assuming_it_verified() {
+    let detached = setup_unsigned(&ed25519(0), ed25519(1).public().key(), Origin::Issuer).detach();
+    let decoded = Delegation::<OpaqueCapability>::decode_unverified(&detached.encode()).unwrap();
+    assert_eq!(decoded, detached);
+}
+
+#[test]
+fn a_public_key_and_a_delegation_survive_serde() {
+    let key = ed25519(3).public();
+    let encoded = postcard::to_stdvec(&key).unwrap();
+    assert_eq!(postcard::from_bytes::<PublicKey>(&encoded).unwrap(), key);
+    let detached = setup_unsigned(&ed25519(0), key.key(), Origin::Issuer).detach();
+    let encoded = postcard::to_stdvec(&detached).unwrap();
+    let decoded: UnverifiedDelegation = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(decoded, detached);
+}
+
+#[test]
+fn any_delegation_refuses_empty_input() {
+    assert!(AnyDelegation::<OpaqueCapability>::decode_unverified(&[]).is_err());
+}
+
+proptest::proptest! {
+    #[test]
+    fn every_cut_of_a_delegation_is_refused(
+        seed in 0u8..4,
+        capability in proptest::collection::vec(proptest::num::u8::ANY, 0..40),
+        expires in proptest::option::of(proptest::num::u64::ANY),
+        issued_at in proptest::option::of(proptest::num::u64::ANY),
+        is_detached in proptest::bool::ANY,
+    ) {
+        let issuer = ed25519(seed);
+        let expires = expires.map_or(Expires::Never, Expires::At);
+        let issued_at = issued_at.filter(|at| Expires::At(*at) <= expires);
+        let unsigned = UnsignedDelegation::new(
+            issuer.public().key(),
+            ed25519(seed + 1).public().key(),
+            Origin::Issuer,
+            &opaque(&capability),
+            expires,
+            issued_at,
+        )
+        .unwrap();
+        let encoded = if is_detached {
+            unsigned.detach().encode()
+        } else {
+            unsigned.sign(&issuer).unwrap().encode()
+        };
+        let decoded = Delegation::<OpaqueCapability>::decode_unverified(&encoded).unwrap();
+        proptest::prop_assert_eq!(decoded.encode(), encoded.clone());
+        for cut in 0..encoded.len() {
+            let cut = encoded.get(..cut).unwrap();
+            proptest::prop_assert!(Delegation::<OpaqueCapability>::decode_unverified(cut).is_err());
+        }
+    }
 }
 
 #[cfg(feature = "pq")]
@@ -150,6 +241,11 @@ mod vectors {
     const V3_VECTORS: &str = include_str!("../vectors/v3.txt");
 
     const UPDATE: &str = "RCAN_UPDATE_VECTORS";
+
+    /// The context of rcan-util's `DelegationId`, which checks the ids against this file.
+    const DELEGATION_ID_CONTEXT: &str = "rcan delegation id v1";
+
+    const RFC_10073_VECTOR: &str = include_str!("../vectors/rfc10073.txt");
 
     fn composite(seed: u8) -> SecretKey {
         SecretKey::MlDsa65P384(Box::new(pq::SigningKey::from_seed(&[seed; 32])))
@@ -193,7 +289,8 @@ mod vectors {
             &opaque(b"capability bytes"),
             Expires::At(4_102_444_800),
             issued,
-        );
+        )
+        .unwrap();
         unsigned.sign(issuer).unwrap().encode()
     }
 
@@ -205,8 +302,33 @@ mod vectors {
             &opaque(&[]),
             Expires::Never,
             None,
-        );
-        unsigned.detach().assume_verified().encode()
+        )
+        .unwrap();
+        unsigned.detach().encode()
+    }
+
+    fn setup_raw_owner(issuer: &SecretKey, audience: Key) -> Vec<u8> {
+        let owner = Origin::Owner(audience);
+        let mut header = setup_unsigned(issuer, audience, owner).0;
+        header.origin = Origin::Owner(issuer.public().key());
+        let message = header.signed_message();
+        Delegation {
+            auth: Auth::Inline(issuer.sign(&message).unwrap()),
+            header,
+        }
+        .encode()
+    }
+
+    fn setup_issued_late(issuer: &SecretKey, audience: Key) -> Vec<u8> {
+        let mut header = setup_unsigned(issuer, audience, Origin::Issuer).0;
+        header.expires = Expires::At(10);
+        header.issued_at = Some(11);
+        let message = header.signed_message();
+        Delegation {
+            auth: Auth::Inline(issuer.sign(&message).unwrap()),
+            header,
+        }
+        .encode()
     }
 
     fn flip_bit(mut bytes: Vec<u8>, from_end: usize) -> Vec<u8> {
@@ -306,25 +428,35 @@ mod vectors {
                 [&ed_inline[..], &[0][..]].concat(),
             ),
             ("truncated", ed_inline[..ed_inline.len() - 1].to_vec()),
+            (
+                "an owner that is the issuer",
+                setup_raw_owner(&e0, e1.public().key()),
+            ),
+            (
+                "issued after the expiry",
+                setup_issued_late(&e0, e1.public().key()),
+            ),
         ]
     }
 
     fn vectors() -> String {
         let mut out = String::from(
             "# rcan v3 vectors: delegation bytes and their verdict.\n\
-             # Append-only. Regenerate: RCAN_UPDATE_VECTORS=1 cargo test --features pq v3_vectors\n\
+             # The test writes this file anew and compares it whole: a changed line means v3 bytes or checks changed.\n\
+             # Regenerate: RCAN_UPDATE_VECTORS=1 cargo test --features pq v3_vectors\n\
              # keys: ed25519 seed n is 32 bytes n, composite seed n is pq::SigningKey::from_seed([n; 32])\n\
-             # signed = BLAKE3 of the signed message, when the structure decodes\n",
+             # id = derive_key(\"rcan delegation id v1\", signed message), rcan-util's DelegationId, when the structure decodes\n",
         );
         for (name, bytes) in cases() {
-            let signed = Delegation::<OpaqueCapability>::decode_unverified(&bytes).map(|d| {
-                blake3::hash(&d.header().signed_message())
-                    .to_hex()
-                    .to_string()
+            let id = Delegation::<OpaqueCapability>::decode_unverified(&bytes).map(|d| {
+                hex::encode(blake3::derive_key(
+                    DELEGATION_ID_CONTEXT,
+                    &d.header().signed_message(),
+                ))
             });
             writeln!(out, "\n# {name}").unwrap();
             writeln!(out, "delegation = {}", hex::encode(&bytes)).unwrap();
-            writeln!(out, "signed = {}", signed.unwrap_or_default()).unwrap();
+            writeln!(out, "id = {}", id.unwrap_or_default()).unwrap();
             writeln!(out, "verdict = {}", verdict(&bytes)).unwrap();
         }
         for seed in 0..2 {
@@ -350,11 +482,7 @@ mod vectors {
             std::fs::write(path, vectors()).unwrap();
             return;
         }
-        assert_eq!(
-            vectors(),
-            V3_VECTORS,
-            "the v3 bytes changed: v3.txt is append-only"
-        );
+        assert_eq!(vectors(), V3_VECTORS, "the v3 bytes or checks changed");
     }
 
     #[test]
@@ -380,5 +508,54 @@ mod vectors {
         assert!(!pq::verify(key.public_key(), b"n", &signature));
         let other = pq::SigningKey::from_seed(&[6; 32]);
         assert!(!pq::verify(other.public_key(), b"m", &signature));
+    }
+
+    fn field(name: &str) -> Vec<u8> {
+        let prefix = format!("{name} = ");
+        let line = RFC_10073_VECTOR
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .unwrap();
+        hex::decode(line).unwrap()
+    }
+
+    fn take_der_integer(der: &mut &[u8]) -> [u8; pq::ECDSA_SECRET_LEN] {
+        let [0x02, len, rest @ ..] = der else {
+            panic!("not a DER integer");
+        };
+        let (integer, rest) = rest.split_at(usize::from(*len));
+        *der = rest;
+        let integer = integer.strip_prefix(&[0]).unwrap_or(integer);
+        let mut padded = [0u8; pq::ECDSA_SECRET_LEN];
+        padded[pq::ECDSA_SECRET_LEN - integer.len()..].copy_from_slice(integer);
+        padded
+    }
+
+    fn fixed_low_s(der: &[u8]) -> [u8; P384_SIGNATURE_LEN] {
+        let [0x30, len, rest @ ..] = der else {
+            panic!("not a DER sequence");
+        };
+        assert_eq!(usize::from(*len), rest.len());
+        let mut rest = rest;
+        let r = take_der_integer(&mut rest);
+        let s = take_der_integer(&mut rest);
+        let signature = p384::ecdsa::Signature::from_scalars(r, s).unwrap();
+        let signature = signature.normalize_s();
+        signature.to_bytes().into()
+    }
+
+    #[test]
+    fn the_rfc_10073_vector_verifies_after_a_fixed_low_s_conversion() {
+        let mldsa_seed = field("mldsa_seed").try_into().unwrap();
+        let ecdsa_secret = field("ecdsa_secret").try_into().unwrap();
+        let key = pq::SigningKey::from_parts(&mldsa_seed, &ecdsa_secret).unwrap();
+        assert_eq!(key.public_key().as_slice(), field("public_key"));
+        let signature = field("signature");
+        let (mldsa, der) = signature.split_at(MLDSA65_SIGNATURE_LEN);
+        let fixed: Box<[u8; MLDSA65_P384_SIGNATURE_LEN]> =
+            [mldsa, &fixed_low_s(der)].concat().try_into().unwrap();
+        let message = field("m");
+        assert!(pq::verify(key.public_key(), &message, &fixed));
+        assert!(!pq::verify(key.public_key(), b"another message", &fixed));
     }
 }

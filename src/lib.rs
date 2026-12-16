@@ -890,7 +890,8 @@ pub enum DecodeError {
 }
 
 impl DecodeError {
-    fn malformed(reason: impl std::fmt::Display) -> Self {
+    /// Returns a [`DecodeError::Malformed`] with `reason`, for decoders of formats built on rcan.
+    pub fn malformed(reason: impl std::fmt::Display) -> Self {
         e!(DecodeError::Malformed {
             reason: reason.to_string()
         })

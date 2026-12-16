@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use n0_error::{e, stack_error};
 use rcan::{
     v3::{
-        Auth, Delegation, Key, PublicKey, SecretKey, Signature, UnverifiedDelegation, VerifyError,
-        ENCODED_KEY_LEN, SCOPE_LEN,
+        Auth, Delegation, Key, PublicKey, SecretKey, SignError, Signature, UnverifiedDelegation,
+        VerifyError, ENCODED_KEY_LEN, SCOPE_LEN,
     },
     DecodeError, OpaqueCapability,
 };
@@ -85,7 +85,7 @@ impl SignerHead {
         key: &SecretKey,
         scope: [u8; SCOPE_LEN],
         log: &SignerLog,
-    ) -> Result<Self, VerifyError> {
+    ) -> Result<Self, SignError> {
         let signer = key.public().key();
         let message = signed_message(&signer, &scope, log.count(), &log.root());
         Ok(Self {
@@ -159,7 +159,9 @@ impl SignerHead {
         let root = take(&mut buf)?;
         let signature = Signature::take(&mut buf, signer.suite())?;
         if !buf.is_empty() {
-            return Err(decode_error("trailing bytes after the signer head"));
+            return Err(DecodeError::malformed(
+                "trailing bytes after the signer head",
+            ));
         }
         Ok(Self {
             signer,
@@ -322,16 +324,9 @@ fn signed_message(signer: &Key, scope: &[u8; SCOPE_LEN], count: u64, root: &Hash
 fn take<const N: usize>(buf: &mut &[u8]) -> Result<[u8; N], DecodeError> {
     let (head, rest) = buf
         .split_first_chunk::<N>()
-        .ok_or_else(|| decode_error("signer head is truncated"))?;
+        .ok_or_else(|| DecodeError::malformed("signer head is truncated"))?;
     *buf = rest;
     Ok(*head)
-}
-
-/// Returns a decode error with `reason`.
-fn decode_error(reason: &str) -> DecodeError {
-    e!(DecodeError::Malformed {
-        reason: reason.to_string()
-    })
 }
 
 #[cfg(test)]
@@ -361,6 +356,7 @@ mod tests {
             Expires::Never,
             None,
         )
+        .unwrap()
     }
 
     fn setup_bundle(issuer: &SecretKey, count: u8) -> Bundle {
@@ -371,7 +367,7 @@ mod tests {
             let seq = log.push(DelegationId::from_signed_message(
                 &detached.header().signed_message(),
             ));
-            bundle.delegations.push(detached.assume_verified().encode());
+            bundle.delegations.push(detached.encode());
             bundle.proofs.push(Some(Proof {
                 head: 0,
                 seq,
@@ -411,10 +407,7 @@ mod tests {
     #[test]
     fn a_delegation_outside_the_log_is_uncovered() {
         let mut bundle = setup_bundle(&ed25519(0), 3);
-        bundle.delegations[2] = setup_unsigned(&ed25519(0), 9)
-            .detach()
-            .assume_verified()
-            .encode();
+        bundle.delegations[2] = setup_unsigned(&ed25519(0), 9).detach().encode();
         assert_matches!(
             bundle.verify().unwrap_err(),
             BundleError::Uncovered { at: 2, .. }
