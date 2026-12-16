@@ -241,7 +241,11 @@ impl PublicKey {
     }
 
     /// Verifies `signature` of `message` by this key.
-    fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), VerifyError> {
+    ///
+    /// # Errors
+    ///
+    /// If the signature does not verify, or its suite is not the key's.
+    pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), VerifyError> {
         match (self, signature) {
             (PublicKey::Ed25519(key), Signature::Ed25519(signature)) => key
                 .verify_strict(message, signature)
