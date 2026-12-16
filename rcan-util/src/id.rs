@@ -13,7 +13,7 @@ pub const ID_LEN: usize = 32;
 ///
 /// Signing a delegation again keeps its id. The signed message starts with
 /// the version's domain separation tag, so ids of two versions differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DelegationId([u8; ID_LEN]);
 
 impl DelegationId {

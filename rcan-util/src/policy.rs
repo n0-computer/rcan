@@ -13,6 +13,54 @@ use crate::{Chain, Lattice};
 ///
 /// A chain must start at the policy's root and end at the invoker, and must
 /// not have expired. A maximum lifetime also refuses links that never expire.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+///
+/// use ed25519_dalek::SigningKey;
+/// use rcan::{Capability, Expires};
+/// use rcan_util::{Chain, Lattice, Policy};
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// struct Rights(u8);
+///
+/// impl Capability for Rights {
+///     fn permits(&self, other: &Self) -> bool {
+///         self.0 & other.0 == other.0
+///     }
+/// }
+///
+/// impl Lattice for Rights {
+///     fn empty() -> Self {
+///         Rights(0)
+///     }
+///     fn meet(&self, other: &Self) -> Self {
+///         Rights(self.0 & other.0)
+///     }
+///     fn join(&self, other: &Self) -> Self {
+///         Rights(self.0 | other.0)
+///     }
+/// }
+///
+/// let (service, alice, bob) = (
+///     SigningKey::from_bytes(&[0u8; 32]),
+///     SigningKey::from_bytes(&[1u8; 32]),
+///     SigningKey::from_bytes(&[2u8; 32]),
+/// );
+/// let now = SystemTime::now();
+/// let until = Expires::until(now + Duration::from_secs(60)).unwrap();
+/// let mut chain = Chain::issue(&service, alice.verifying_key(), &Rights(0b11), until).unwrap();
+/// chain
+///     .delegate(&alice, bob.verifying_key(), &Rights(0b01), until)
+///     .unwrap();
+///
+/// let policy = Policy::new(service.verifying_key()).with_max_lifetime(Duration::from_secs(300));
+/// let granted = policy.authorize(&chain, &bob.verifying_key(), now).unwrap();
+/// assert!(granted.permits(&Rights(0b01)));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     root: VerifyingKey,

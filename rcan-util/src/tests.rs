@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Lattice;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Bits(pub(crate) u8);
 
 impl Bits {
