@@ -159,7 +159,7 @@ impl SignerHead {
         let root = take(&mut buf)?;
         let signature = Signature::take(&mut buf, signer.suite())?;
         if !buf.is_empty() {
-            return Err(malformed("trailing bytes after the signer head"));
+            return Err(decode_error("trailing bytes after the signer head"));
         }
         Ok(Self {
             signer,
@@ -241,7 +241,7 @@ impl Bundle {
                         .verify(&key)
                         .map_err(|source| e!(BundleError::Unverified { at, source }))?
                 }
-                Auth::Detached => covered(&heads, delegation, proof.as_ref())
+                Auth::Detached => verify_detached(&heads, delegation, proof.as_ref())
                     .ok_or_else(|| e!(BundleError::Uncovered { at }))?,
             };
             verified.push(delegation);
@@ -293,7 +293,7 @@ pub enum BundleError {
 }
 
 /// Returns the delegation if `proof` shows it under a head by its issuer.
-fn covered(
+fn verify_detached(
     heads: &[SignerHead],
     delegation: UnverifiedDelegation,
     proof: Option<&Proof>,
@@ -322,13 +322,13 @@ fn signed_message(signer: &Key, scope: &[u8; SCOPE_LEN], count: u64, root: &Hash
 fn take<const N: usize>(buf: &mut &[u8]) -> Result<[u8; N], DecodeError> {
     let (head, rest) = buf
         .split_first_chunk::<N>()
-        .ok_or_else(|| malformed("signer head is truncated"))?;
+        .ok_or_else(|| decode_error("signer head is truncated"))?;
     *buf = rest;
     Ok(*head)
 }
 
 /// Returns a decode error with `reason`.
-fn malformed(reason: &str) -> DecodeError {
+fn decode_error(reason: &str) -> DecodeError {
     e!(DecodeError::Malformed {
         reason: reason.to_string()
     })
@@ -351,7 +351,7 @@ mod tests {
         SecretKey::Ed25519(SigningKey::from_bytes(&[seed; 32]))
     }
 
-    fn unsigned(issuer: &SecretKey, audience: u8) -> UnsignedDelegation {
+    fn setup_unsigned(issuer: &SecretKey, audience: u8) -> UnsignedDelegation {
         let capability = OpaqueCapability::decode(&[audience]).unwrap();
         UnsignedDelegation::new(
             issuer.public().key(),
@@ -363,12 +363,11 @@ mod tests {
         )
     }
 
-    /// Returns a bundle of `count` detached delegations by `issuer`, under one head.
     fn setup_bundle(issuer: &SecretKey, count: u8) -> Bundle {
         let mut log = SignerLog::default();
         let mut bundle = Bundle::default();
         for audience in 1..=count {
-            let detached = unsigned(issuer, audience).detach();
+            let detached = setup_unsigned(issuer, audience).detach();
             let seq = log.push(DelegationId::from_signed_message(
                 &detached.header().signed_message(),
             ));
@@ -412,7 +411,10 @@ mod tests {
     #[test]
     fn a_delegation_outside_the_log_is_uncovered() {
         let mut bundle = setup_bundle(&ed25519(0), 3);
-        bundle.delegations[2] = unsigned(&ed25519(0), 9).detach().assume_verified().encode();
+        bundle.delegations[2] = setup_unsigned(&ed25519(0), 9)
+            .detach()
+            .assume_verified()
+            .encode();
         assert_matches!(
             bundle.verify().unwrap_err(),
             BundleError::Uncovered { at: 2, .. }
@@ -444,7 +446,7 @@ mod tests {
     #[test]
     fn an_inline_delegation_needs_no_proof() {
         let issuer = ed25519(0);
-        let inline = unsigned(&issuer, 1).sign(&issuer).unwrap();
+        let inline = setup_unsigned(&issuer, 1).sign(&issuer).unwrap();
         let bundle = Bundle {
             delegations: vec![inline.encode()],
             proofs: vec![None],

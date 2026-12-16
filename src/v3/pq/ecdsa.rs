@@ -5,6 +5,8 @@
 //! are deterministic. Only the low-s form verifies (`s <= n / 2`), because
 //! both crates also take the twin `(r, n - s)`.
 
+#[cfg(not(target_arch = "wasm32"))]
+use aws_lc_rs::signature::{ParsedPublicKey, ECDSA_P384_SHA384_FIXED};
 #[cfg(any(test, target_arch = "wasm32"))]
 use p384::ecdsa::signature::Verifier as _;
 use p384::{
@@ -17,14 +19,14 @@ use crate::v3::{P384_POINT_LEN, P384_SIGNATURE_LEN};
 /// The tag of an uncompressed SEC1 point, the only form a key takes.
 const UNCOMPRESSED: u8 = 0x04;
 
-/// Returns `true` if `sec1` has the form of an uncompressed point, as aws-lc-rs also takes hybrid tags.
+/// Returns `true` if `sec1` is an uncompressed point, as aws-lc-rs also takes hybrid tags.
 fn is_uncompressed(sec1: &[u8]) -> bool {
     sec1.len() == P384_POINT_LEN && sec1.first() == Some(&UNCOMPRESSED)
 }
 
 /// A decoded P-384 verifying key.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) struct Key(aws_lc_rs::signature::ParsedPublicKey);
+pub(super) struct Key(ParsedPublicKey);
 /// A decoded P-384 verifying key.
 #[cfg(target_arch = "wasm32")]
 pub(super) struct Key(p384::ecdsa::VerifyingKey);
@@ -33,7 +35,6 @@ impl Key {
     /// Decodes an uncompressed SEC1 point.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn decode(sec1: &[u8]) -> Option<Self> {
-        use aws_lc_rs::signature::{ParsedPublicKey, ECDSA_P384_SHA384_FIXED};
         if !is_uncompressed(sec1) {
             return None;
         }

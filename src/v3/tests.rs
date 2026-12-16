@@ -12,7 +12,7 @@ fn opaque(bytes: &[u8]) -> OpaqueCapability {
     OpaqueCapability::decode(bytes).unwrap()
 }
 
-fn unsigned(issuer: &SecretKey, audience: Key, origin: Origin) -> UnsignedDelegation {
+fn setup_unsigned(issuer: &SecretKey, audience: Key, origin: Origin) -> UnsignedDelegation {
     UnsignedDelegation::new(
         issuer.public().key(),
         audience,
@@ -31,7 +31,7 @@ fn verify(delegation: UnverifiedDelegation) -> Result<Delegation, VerifyError> {
 #[test]
 fn an_ed25519_delegation_round_trips() {
     let issuer = ed25519(0);
-    let delegation = unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
+    let delegation = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&issuer)
         .unwrap();
     let decoded = Delegation::<OpaqueCapability>::decode_unverified(&delegation.encode()).unwrap();
@@ -41,7 +41,7 @@ fn an_ed25519_delegation_round_trips() {
 #[test]
 fn a_detached_delegation_has_no_signature() {
     let issuer = ed25519(0);
-    let detached = unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer).detach();
+    let detached = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer).detach();
     let encoded = detached.clone().assume_verified().encode();
     let decoded = Delegation::<OpaqueCapability>::decode_unverified(&encoded).unwrap();
     assert_eq!(decoded, detached);
@@ -51,13 +51,13 @@ fn a_detached_delegation_has_no_signature() {
 #[test]
 fn verify_refuses_a_key_that_is_not_the_issuers() {
     let issuer = ed25519(0);
-    let delegation = unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
+    let delegation = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&issuer)
         .unwrap();
     let decoded = Delegation::<OpaqueCapability>::decode_unverified(&delegation.encode()).unwrap();
     let err = decoded.verify(&ed25519(1).public()).unwrap_err();
     assert_matches!(err, VerifyError::WrongKey { .. });
-    let err = unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
+    let err = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&ed25519(2))
         .unwrap_err();
     assert_matches!(err, VerifyError::WrongKey { .. });
@@ -74,7 +74,7 @@ fn any_delegation_dispatches_on_the_version() {
     let decoded = AnyDelegation::<OpaqueCapability>::decode_unverified(&v2.encode()).unwrap();
     assert_matches!(decoded, AnyDelegation::V2(_));
     let issuer = ed25519(0);
-    let v3 = unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
+    let v3 = setup_unsigned(&issuer, ed25519(1).public().key(), Origin::Issuer)
         .sign(&issuer)
         .unwrap();
     let decoded = AnyDelegation::<OpaqueCapability>::decode_unverified(&v3.encode()).unwrap();
@@ -109,14 +109,14 @@ fn the_sizes_of_v3_delegations() {
     let audience = ed25519(1).public().key();
     let owner = Origin::Owner(ed25519(2).public().key());
     let size = |origin: Origin| {
-        unsigned(&issuer, audience, origin)
+        setup_unsigned(&issuer, audience, origin)
             .header()
             .signed_message()
             .len()
     };
     assert_eq!(size(Origin::Issuer) - DST.len(), 87);
     let inline = |origin| {
-        unsigned(&issuer, audience, origin)
+        setup_unsigned(&issuer, audience, origin)
             .sign(&issuer)
             .unwrap()
             .encode()
@@ -124,14 +124,14 @@ fn the_sizes_of_v3_delegations() {
     };
     assert_eq!(inline(Origin::Issuer), 152);
     assert_eq!(inline(owner.clone()), 185);
-    let detached = |origin| {
-        let delegation = unsigned(&issuer, audience, origin)
+    let setup_detached_len = |origin| {
+        let delegation = setup_unsigned(&issuer, audience, origin)
             .detach()
             .assume_verified();
         delegation.encode().len()
     };
-    assert_eq!(detached(Origin::Issuer), 88);
-    assert_eq!(detached(owner), 121);
+    assert_eq!(setup_detached_len(Origin::Issuer), 88);
+    assert_eq!(setup_detached_len(owner), 121);
     assert_eq!(
         Suite::MlDsa65P384.signature_len() + 1 + 87,
         3493,
@@ -149,7 +149,6 @@ mod vectors {
 
     const V3_VECTORS: &str = include_str!("../vectors/v3.txt");
 
-    /// The environment variable that makes `v3_vectors` write the file.
     const UPDATE: &str = "RCAN_UPDATE_VECTORS";
 
     fn composite(seed: u8) -> SecretKey {
@@ -181,7 +180,12 @@ mod vectors {
         }
     }
 
-    fn signed(issuer: &SecretKey, audience: Key, origin: Origin, issued: Option<u64>) -> Vec<u8> {
+    fn setup_signed(
+        issuer: &SecretKey,
+        audience: Key,
+        origin: Origin,
+        issued: Option<u64>,
+    ) -> Vec<u8> {
         let unsigned = UnsignedDelegation::new(
             issuer.public().key(),
             audience,
@@ -193,7 +197,7 @@ mod vectors {
         unsigned.sign(issuer).unwrap().encode()
     }
 
-    fn detached(issuer: &SecretKey, audience: Key, origin: Origin) -> Vec<u8> {
+    fn setup_detached(issuer: &SecretKey, audience: Key, origin: Origin) -> Vec<u8> {
         let unsigned = UnsignedDelegation::new(
             issuer.public().key(),
             audience,
@@ -205,14 +209,13 @@ mod vectors {
         unsigned.detach().assume_verified().encode()
     }
 
-    fn flipped(mut bytes: Vec<u8>, from_end: usize) -> Vec<u8> {
+    fn flip_bit(mut bytes: Vec<u8>, from_end: usize) -> Vec<u8> {
         let at = bytes.len() - from_end;
         bytes[at] ^= 1;
         bytes
     }
 
-    /// Returns the composite delegation with the twin `(r, n - s)` of its ECDSA half.
-    fn high_s(mut bytes: Vec<u8>) -> Vec<u8> {
+    fn swap_to_high_s(mut bytes: Vec<u8>) -> Vec<u8> {
         let at = bytes.len() - P384_SIGNATURE_LEN;
         let low = p384::ecdsa::Signature::from_slice(&bytes[at..]).unwrap();
         let (r, s) = low.split_scalars();
@@ -224,8 +227,8 @@ mod vectors {
     fn cases() -> Vec<(&'static str, Vec<u8>)> {
         let (e0, e1, e2) = (ed25519(0), ed25519(1), ed25519(2));
         let (c1, c2) = (composite(1), composite(2));
-        let ed_inline = signed(&e0, e1.public().key(), Origin::Issuer, None);
-        let pq_inline = signed(&c1, e2.public().key(), Origin::Issuer, None);
+        let ed_inline = setup_signed(&e0, e1.public().key(), Origin::Issuer, None);
+        let pq_inline = setup_signed(&c1, e2.public().key(), Origin::Issuer, None);
         let mut identity = [0u8; 32];
         identity[0] = 1;
         let header_end = ed_inline.len() - 1 - ED25519_SIGNATURE_LEN;
@@ -233,7 +236,7 @@ mod vectors {
             ("ed25519, issued by the issuer", ed_inline.clone()),
             (
                 "ed25519 with an owner and an issue time",
-                signed(
+                setup_signed(
                     &e1,
                     e2.public().key(),
                     Origin::Owner(e0.public().key()),
@@ -242,7 +245,7 @@ mod vectors {
             ),
             (
                 "ed25519 auto delegation with a scope",
-                signed(
+                setup_signed(
                     &e0,
                     e1.public().key(),
                     Origin::Auto {
@@ -253,16 +256,16 @@ mod vectors {
             ),
             (
                 "ed25519 detached",
-                detached(&e0, e1.public().key(), Origin::Issuer),
+                setup_detached(&e0, e1.public().key(), Origin::Issuer),
             ),
             ("composite issuer, ed25519 audience", pq_inline.clone()),
             (
                 "composite detached with a composite owner",
-                detached(&c1, c2.public().key(), Origin::Owner(c2.public().key())),
+                setup_detached(&c1, c2.public().key(), Origin::Owner(c2.public().key())),
             ),
             (
                 "ed25519 issuer, composite audience",
-                signed(&e0, c1.public().key(), Origin::Issuer, None),
+                setup_signed(&e0, c1.public().key(), Origin::Issuer, None),
             ),
             (
                 "unknown suite",
@@ -275,17 +278,20 @@ mod vectors {
             ),
             (
                 "ed25519 signature with a bit flipped",
-                flipped(ed_inline.clone(), 1),
+                flip_bit(ed_inline.clone(), 1),
             ),
             (
                 "composite ml-dsa half with a bit flipped",
-                flipped(pq_inline.clone(), 200),
+                flip_bit(pq_inline.clone(), 200),
             ),
             (
                 "composite ecdsa half with a bit flipped",
-                flipped(pq_inline.clone(), 1),
+                flip_bit(pq_inline.clone(), 1),
             ),
-            ("composite ecdsa half with a high s", high_s(pq_inline)),
+            (
+                "composite ecdsa half with a high s",
+                swap_to_high_s(pq_inline),
+            ),
             (
                 "auth tag 2",
                 [

@@ -128,7 +128,7 @@ pub struct Key {
 }
 
 impl Key {
-    /// Returns the key naming an Ed25519 public key.
+    /// Returns the key of an Ed25519 public key.
     pub fn ed25519(key: &VerifyingKey) -> Self {
         Self {
             suite: Suite::Ed25519,
@@ -395,7 +395,7 @@ pub struct Header<C = OpaqueCapability> {
     audience: Key,
     origin: Origin,
     expires: Expires,
-    issued: Option<u64>,
+    issued_at: Option<u64>,
     capability_bytes: SmallVec<[u8; 32]>,
     capability_type: PhantomData<C>,
 }
@@ -431,8 +431,8 @@ impl<C> Header<C> {
     }
 
     /// Returns when the delegation was issued, in Unix seconds, if it says.
-    pub fn issued(&self) -> Option<u64> {
-        self.issued
+    pub fn issued_at(&self) -> Option<u64> {
+        self.issued_at
     }
 
     /// Returns the bytes of the capability.
@@ -470,7 +470,7 @@ impl<C> Header<C> {
                 write_varint(time, out);
             }
         }
-        match self.issued {
+        match self.issued_at {
             None => out.extend(std::iter::once(ABSENT)),
             Some(time) => {
                 out.extend(std::iter::once(PRESENT));
@@ -487,7 +487,7 @@ impl<C> Header<C> {
             audience: self.audience,
             origin: self.origin,
             expires: self.expires,
-            issued: self.issued,
+            issued_at: self.issued_at,
             capability_bytes: self.capability_bytes,
             capability_type: PhantomData,
         }
@@ -528,7 +528,7 @@ impl<C: CapabilityEncoding> Header<C> {
             [EXPIRES_AT] => Expires::At(take_varint(buf)?),
             [tag] => return Err(DecodeError::malformed(format!("unknown expires tag {tag}"))),
         };
-        let issued = match take_chunk::<1>(buf)? {
+        let issued_at = match take_chunk::<1>(buf)? {
             [ABSENT] => None,
             [PRESENT] => Some(take_varint(buf)?),
             [tag] => return Err(DecodeError::malformed(format!("unknown issued tag {tag}"))),
@@ -542,7 +542,7 @@ impl<C: CapabilityEncoding> Header<C> {
             audience,
             origin,
             expires,
-            issued,
+            issued_at,
             capability_bytes: SmallVec::from_slice(capability_bytes),
             capability_type: PhantomData,
         })
@@ -672,6 +672,32 @@ impl<C> UnverifiedDelegation<C> {
 }
 
 /// A v3 delegation before its authentication, for a signer anywhere.
+///
+/// # Examples
+///
+/// ```
+/// use ed25519_dalek::SigningKey;
+/// use rcan::{
+///     v3::{Delegation, Origin, SecretKey, UnsignedDelegation},
+///     Expires,
+/// };
+///
+/// let issuer = SecretKey::Ed25519(SigningKey::from_bytes(&[0u8; 32]));
+/// let audience = SecretKey::Ed25519(SigningKey::from_bytes(&[1u8; 32]));
+/// let unsigned = UnsignedDelegation::new(
+///     issuer.public().key(),
+///     audience.public().key(),
+///     Origin::Issuer,
+///     &7u32,
+///     Expires::Never,
+///     None,
+/// );
+/// let bytes = unsigned.sign(&issuer).unwrap().encode();
+///
+/// let unverified = Delegation::<u32>::decode_unverified(&bytes).unwrap();
+/// let delegation = unverified.verify(&issuer.public()).unwrap();
+/// assert_eq!(delegation.header().capability().unwrap(), 7);
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsignedDelegation<C = OpaqueCapability>(Header<C>);
 
@@ -683,7 +709,7 @@ impl<C: CapabilityEncoding> UnsignedDelegation<C> {
         origin: Origin,
         capability: &C,
         expires: Expires,
-        issued: Option<u64>,
+        issued_at: Option<u64>,
     ) -> Self {
         let mut capability_bytes = SmallVec::new();
         capability.encode_into(&mut capability_bytes);
@@ -692,7 +718,7 @@ impl<C: CapabilityEncoding> UnsignedDelegation<C> {
             audience,
             origin,
             expires,
-            issued,
+            issued_at,
             capability_bytes,
             capability_type: PhantomData,
         })
