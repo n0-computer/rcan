@@ -77,12 +77,13 @@ pub enum CommitmentError {
 
 impl<T: Tag> CapabilityEncoding for Commitment<T> {
     fn encode_into(&self, out: &mut impl Extend<u8>) {
-        out.extend(T::TAG.iter().chain(&self.digest).copied());
+        out.extend(T::prefix());
+        out.extend(self.digest.iter().copied());
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let digest = bytes
-            .strip_prefix(T::TAG)
+            .strip_prefix(T::prefix().as_slice())
             .and_then(|rest| rest.try_into().ok());
         let Some(digest) = digest else {
             return Err(e!(DecodeError::WrongCapability));
@@ -130,7 +131,7 @@ mod tests {
         assert_eq!(rest, body);
         assert_eq!(
             delegation.signed_message().len(),
-            17 + 32 + 32 + 1 + 1 + 1 + 12 + DIGEST_LEN
+            17 + 32 + 32 + 1 + 1 + 1 + 1 + 12 + DIGEST_LEN
         );
         delegation.verify().unwrap();
     }
