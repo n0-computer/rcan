@@ -4,8 +4,9 @@ use n0_future::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Authorizer, Capability, CapabilityEncoding, CapabilityOrigin, DecodeError, Delegation, Expires,
-    InvocationError, OpaqueCapability, UnsignedDelegation, BASE32_LOWER_NOPAD, DST,
+    take_varint, write_varint, Authorizer, Capability, CapabilityEncoding, CapabilityOrigin,
+    DecodeError, Delegation, Expires, InvocationError, OpaqueCapability, UnsignedDelegation,
+    BASE32_LOWER_NOPAD, DST,
 };
 
 /// An example capability type for testing.
@@ -583,7 +584,8 @@ fn an_unsigned_delegation_signed_outside_equals_the_issued_one() {
         CapabilityOrigin::Issuer,
         &Rpc::ReadWrite,
         Expires::At(4_102_444_800),
-    );
+    )
+    .unwrap();
     assert_eq!(unsigned.signed_message(), good.signed_message());
     let signature = key(0).sign(&unsigned.signed_message());
     assert_eq!(unsigned.with_signature(signature).unwrap(), good);
@@ -597,7 +599,8 @@ fn with_signature_refuses_a_wrong_signature() {
         CapabilityOrigin::Issuer,
         &Rpc::Read,
         Expires::Never,
-    );
+    )
+    .unwrap();
     let by_audience = key(1).sign(&unsigned.signed_message());
     let err = unsigned.clone().with_signature(by_audience).unwrap_err();
     assert_matches!(err, DecodeError::InvalidSignature { .. });
@@ -607,20 +610,39 @@ fn with_signature_refuses_a_wrong_signature() {
 }
 
 #[test]
-fn with_signature_refuses_a_weak_audience() {
+fn an_unsigned_delegation_refuses_a_weak_audience() {
     let mut identity = [0u8; 32];
     identity[0] = 1;
     let weak = ed25519_dalek::VerifyingKey::from_bytes(&identity).unwrap();
-    let unsigned = UnsignedDelegation::new(
+    let err = UnsignedDelegation::new(
         key(0).verifying_key(),
         weak,
         CapabilityOrigin::Issuer,
         &Rpc::Read,
         Expires::Never,
-    );
-    let signature = key(0).sign(&unsigned.signed_message());
-    let err = unsigned.with_signature(signature).unwrap_err();
+    )
+    .unwrap_err();
     assert_matches!(err, DecodeError::WeakKey { .. });
+}
+
+#[test]
+fn valid_for_saturates_past_the_clock() {
+    assert_eq!(Expires::valid_for(Duration::MAX), Expires::Never);
+}
+
+#[test]
+fn varints_round_trip_at_every_width() {
+    for value in [0, 0x7f, 0x80, 0x3fff, 0x4000, u64::from(u32::MAX), u64::MAX] {
+        let mut encoded = Vec::new();
+        write_varint(value, &mut encoded);
+        assert_eq!(encoded, postcard::to_allocvec(&value).unwrap());
+        let mut buf = encoded.as_slice();
+        assert_eq!(take_varint(&mut buf).unwrap(), value);
+        assert!(buf.is_empty());
+    }
+    let mut padded: &[u8] = &[0x80, 0x00];
+    assert!(take_varint(&mut padded).is_err());
+    assert_eq!(padded, &[0x80, 0x00]);
 }
 
 const V2_VECTORS: &str = include_str!("vectors/v2.txt");

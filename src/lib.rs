@@ -41,6 +41,9 @@ pub trait Capability: CapabilityEncoding {
 /// Bare `Delegation` (the default `C = OpaqueCapability`) holds the capability
 /// as raw bytes; turn it into a typed `Delegation<C>` with
 /// [`try_with_capability_type`](Delegation::try_with_capability_type).
+///
+/// Its signature is verified, unless
+/// [`UnverifiedDelegation::assume_verified`] built it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delegation<C = OpaqueCapability> {
     issuer: VerifyingKey,
@@ -209,6 +212,9 @@ impl<C> Delegation<C> {
 
 impl<C: CapabilityEncoding> Delegation<C> {
     /// Issues `capability` to `audience`, with `issuer` as its origin.
+    ///
+    /// A peer refuses the delegation if `audience` is of small order or not
+    /// canonical. [`UnsignedDelegation::new`] checks this before signing.
     pub fn issue(
         issuer: &SigningKey,
         audience: VerifyingKey,
@@ -268,6 +274,25 @@ impl<C: CapabilityEncoding> Delegation<C> {
         )
     }
 
+    fn unsigned(
+        issuer: VerifyingKey,
+        audience: VerifyingKey,
+        capability_origin: CapabilityOrigin,
+        capability: &C,
+        valid_until: Expires,
+    ) -> Self {
+        let mut capability_bytes = SmallVec::<[u8; 32]>::new();
+        capability.encode_into(&mut capability_bytes);
+        Delegation::new(
+            issuer,
+            audience,
+            capability_origin,
+            valid_until,
+            capability_bytes,
+            Signature::from_bytes(&[0u8; SIGNATURE_LENGTH]),
+        )
+    }
+
     fn sign(
         issuer: &SigningKey,
         audience: VerifyingKey,
@@ -275,7 +300,7 @@ impl<C: CapabilityEncoding> Delegation<C> {
         capability: &C,
         valid_until: Expires,
     ) -> Self {
-        let UnsignedDelegation(delegation) = UnsignedDelegation::new(
+        let delegation = Delegation::unsigned(
             issuer.verifying_key(),
             audience,
             capability_origin,
@@ -431,9 +456,11 @@ impl<'de, C: CapabilityEncoding> Deserialize<'de> for Delegation<C> {
 /// A decoded delegation whose signature is not verified yet.
 ///
 /// [`Delegation::decode_unverified`] returns it. Its getters return values
-/// that are not authenticated. The only way to a [`Delegation`] is [`verify`].
+/// that are not authenticated. [`verify`] turns it into a [`Delegation`], and
+/// so does [`assume_verified`] for a signature checked before.
 ///
 /// [`verify`]: UnverifiedDelegation::verify
+/// [`assume_verified`]: UnverifiedDelegation::assume_verified
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnverifiedDelegation<C = OpaqueCapability>(Delegation<C>);
 
@@ -535,7 +562,8 @@ impl<C: CapabilityEncoding> UnverifiedDelegation<C> {
 ///     CapabilityOrigin::Issuer,
 ///     &7u32,
 ///     Expires::Never,
-/// );
+/// )
+/// .unwrap();
 /// let signature = key.sign(&unsigned.signed_message());
 /// let delegation = unsigned.with_signature(signature).unwrap();
 /// assert_eq!(delegation.capability(), 7);
@@ -548,23 +576,27 @@ pub struct UnsignedDelegation<C = OpaqueCapability>(Delegation<C>);
 
 impl<C: CapabilityEncoding> UnsignedDelegation<C> {
     /// Returns the delegation of `capability` from `issuer` to `audience`, not signed yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::WeakKey`] for a key that [`Delegation::decode`] would refuse.
     pub fn new(
         issuer: VerifyingKey,
         audience: VerifyingKey,
         capability_origin: CapabilityOrigin,
         capability: &C,
         valid_until: Expires,
-    ) -> Self {
-        let mut capability_bytes = SmallVec::<[u8; 32]>::new();
-        capability.encode_into(&mut capability_bytes);
-        Self(Delegation::new(
-            issuer,
-            audience,
-            capability_origin,
-            valid_until,
-            capability_bytes,
-            Signature::from_bytes(&[0u8; SIGNATURE_LENGTH]),
-        ))
+    ) -> Result<Self, DecodeError> {
+        let delegation =
+            Delegation::unsigned(issuer, audience, capability_origin, capability, valid_until);
+        let owner = delegation.capability_owner().into_iter();
+        for key in [&delegation.issuer, &delegation.audience]
+            .into_iter()
+            .chain(owner)
+        {
+            check_key(key)?;
+        }
+        Ok(Self(delegation))
     }
 }
 
@@ -580,17 +612,8 @@ impl<C> UnsignedDelegation<C> {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid, and
-    /// [`DecodeError::WeakKey`] for a key that [`Delegation::decode`] would refuse.
+    /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid.
     pub fn with_signature(self, signature: Signature) -> Result<Delegation<C>, DecodeError> {
-        let delegation = &self.0;
-        let owner = delegation.capability_owner().into_iter();
-        for key in [&delegation.issuer, &delegation.audience]
-            .into_iter()
-            .chain(owner)
-        {
-            check_key(key)?;
-        }
         UnverifiedDelegation(Delegation {
             signature,
             ..self.0
@@ -655,9 +678,12 @@ pub enum Expires {
 }
 
 impl Expires {
-    /// Returns an expiry `duration` from now.
+    /// Returns an expiry `duration` from now, or [`Expires::Never`] past the clock's range.
     pub fn valid_for(duration: Duration) -> Self {
-        Self::until(SystemTime::now() + duration).unwrap_or(Self::At(0))
+        match SystemTime::now().checked_add(duration) {
+            Some(time) => Self::until(time).unwrap_or(Self::At(0)),
+            None => Self::Never,
+        }
     }
 
     /// Returns an expiry at `time`, rounded down to a second, or `None` before the epoch.
@@ -915,6 +941,18 @@ pub const DST: &[u8] = b"rcan-2-delegation";
 /// The version byte of a v2 delegation.
 const VERSION_2: u8 = 0x02;
 
+/// The longest varint encoding of a `u64`.
+const MAX_VARINT_LEN: usize = 10;
+
+/// The bits of a varint byte holding the value.
+const VARINT_PAYLOAD: u8 = 0x7f;
+
+/// The number of value bits in a varint byte.
+const VARINT_PAYLOAD_BITS: u32 = 7;
+
+/// The bit of a varint byte set when more bytes follow.
+const VARINT_CONTINUES: u8 = 0x80;
+
 pub(crate) const BASE32_LOWER_NOPAD: data_encoding::Encoding = data_encoding_macro::new_encoding!(
     symbols: "abcdefghijklmnopqrstuvwxyz234567",
 );
@@ -982,7 +1020,7 @@ fn decode_body<C: CapabilityEncoding>(buf: &mut &[u8]) -> Result<Delegation<C>, 
         capability_origin,
         valid_until,
         capability_bytes,
-        Signature::from_bytes(&[0u8; 64]),
+        Signature::from_bytes(&[0u8; SIGNATURE_LENGTH]),
     ))
 }
 
@@ -1021,10 +1059,16 @@ fn check_key(key: &VerifyingKey) -> Result<(), DecodeError> {
 }
 
 /// Appends postcard's canonical varint encoding of `value` to `out`.
-fn write_varint(value: u64, out: &mut impl Extend<u8>) {
-    let mut buf = [0u8; 10];
-    let encoded = postcard::to_slice(&value, &mut buf).expect("u64 fits in ten bytes");
-    out.extend(encoded.iter().copied());
+fn write_varint(mut value: u64, out: &mut impl Extend<u8>) {
+    loop {
+        let byte = (value & u64::from(VARINT_PAYLOAD)) as u8;
+        value >>= VARINT_PAYLOAD_BITS;
+        if value == 0 {
+            out.extend([byte]);
+            return;
+        }
+        out.extend([byte | VARINT_CONTINUES]);
+    }
 }
 
 /// Takes one canonically postcard-encoded `u64` from the front of `buf`.
@@ -1032,17 +1076,13 @@ fn write_varint(value: u64, out: &mut impl Extend<u8>) {
 /// The input slice is advanced only on success. This rejects truncated,
 /// overflowing, and non-minimal encodings without heap allocation.
 fn take_varint(buf: &mut &[u8]) -> Result<u64, DecodeError> {
-    let before = *buf;
-    let (value, rest) = postcard::take_from_bytes::<u64>(before)
+    let (value, _) = postcard::take_from_bytes::<u64>(buf)
         .map_err(|error| DecodeError::malformed(format!("invalid varint: {error}")))?;
-    let consumed = &before[..before.len() - rest.len()];
-
-    let mut canonical_buf = [0u8; 10];
-    let canonical = postcard::to_slice(&value, &mut canonical_buf).expect("u64 fits in ten bytes");
-    if consumed != canonical {
-        return Err(DecodeError::malformed("non-canonical varint"));
-    }
-
+    let mut canonical = SmallVec::<[u8; MAX_VARINT_LEN]>::new();
+    write_varint(value, &mut canonical);
+    let rest = buf
+        .strip_prefix(canonical.as_slice())
+        .ok_or_else(|| DecodeError::malformed("non-canonical varint"))?;
     *buf = rest;
     Ok(value)
 }

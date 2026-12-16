@@ -70,7 +70,8 @@ mod tests {
             CapabilityOrigin::Issuer,
             &7u32,
             Expires::Never,
-        );
+        )
+        .unwrap();
         let signed = unsigned
             .clone()
             .with_signature(key(0).sign(&unsigned.signed_message()));
