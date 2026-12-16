@@ -249,7 +249,7 @@ fn an_inline_delegation_needs_no_proof() {
     let verified = bundle.verify(&SCOPE).unwrap();
     assert_eq!(
         verified,
-        vec![Verified {
+        vec![BundleItem {
             delegation: inline,
             cover: None
         }]

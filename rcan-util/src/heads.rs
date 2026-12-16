@@ -202,7 +202,7 @@ pub struct Cover {
 
 /// A delegation of a [`Bundle`] with the head covering it, `None` for an inline signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Verified {
+pub struct BundleItem {
     /// The delegation.
     pub delegation: Delegation,
     /// The head and seq covering it, if it is detached.
@@ -234,7 +234,7 @@ impl Bundle {
     /// If a delegation or a head does not verify, a head has another scope, a
     /// signer signed two roots at one count, or a detached delegation is not
     /// covered.
-    pub fn verify(&self, scope: &[u8; SCOPE_LEN]) -> Result<Vec<Verified>, BundleError> {
+    pub fn verify(&self, scope: &[u8; SCOPE_LEN]) -> Result<Vec<BundleItem>, BundleError> {
         self.check_sizes()?;
         let keys: HashMap<Key, &PublicKey> = self.keys.iter().map(|key| (key.key(), key)).collect();
         let public = |at: usize, key: &Key| {
@@ -277,7 +277,7 @@ impl Bundle {
                         .clone()
                         .verify(&key)
                         .map_err(|source| e!(BundleError::Unverified { at, source }))?;
-                    Verified {
+                    BundleItem {
                         delegation,
                         cover: None,
                     }
@@ -311,13 +311,17 @@ impl Bundle {
     }
 
     /// Returns the delegation if `proof` shows it under a verified head by its issuer.
-    fn cover(&self, delegation: &UnverifiedDelegation, proof: Option<&Proof>) -> Option<Verified> {
+    fn cover(
+        &self,
+        delegation: &UnverifiedDelegation,
+        proof: Option<&Proof>,
+    ) -> Option<BundleItem> {
         let proof = proof?;
         let head = self.heads.get(usize::try_from(proof.head).ok()?)?;
         let id = DelegationId::from(delegation.header());
         let is_covered = head.signer() == delegation.header().issuer()
             && head.covers(proof.seq, &id, &proof.mmr);
-        is_covered.then(|| Verified {
+        is_covered.then(|| BundleItem {
             delegation: delegation.clone().assume_verified(),
             cover: Some(Cover {
                 head: proof.head,

@@ -242,7 +242,6 @@ mod vectors {
 
     const UPDATE: &str = "RCAN_UPDATE_VECTORS";
 
-    /// The context of rcan-util's `DelegationId`, which checks the ids against this file.
     const DELEGATION_ID_CONTEXT: &str = "rcan delegation id v1";
 
     const RFC_10073_VECTOR: &str = include_str!("../vectors/rfc10073.txt");
@@ -531,7 +530,7 @@ mod vectors {
         padded
     }
 
-    fn fixed_low_s(der: &[u8]) -> [u8; P384_SIGNATURE_LEN] {
+    fn to_fixed_low_s(der: &[u8]) -> [u8; P384_SIGNATURE_LEN] {
         let [0x30, len, rest @ ..] = der else {
             panic!("not a DER sequence");
         };
@@ -553,7 +552,7 @@ mod vectors {
         let signature = field("signature");
         let (mldsa, der) = signature.split_at(MLDSA65_SIGNATURE_LEN);
         let fixed: Box<[u8; MLDSA65_P384_SIGNATURE_LEN]> =
-            [mldsa, &fixed_low_s(der)].concat().try_into().unwrap();
+            [mldsa, &to_fixed_low_s(der)].concat().try_into().unwrap();
         let message = field("m");
         assert!(pq::verify(key.public_key(), &message, &fixed));
         assert!(!pq::verify(key.public_key(), b"another message", &fixed));

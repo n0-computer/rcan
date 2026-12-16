@@ -29,7 +29,7 @@ mod tests;
 
 #[cfg(feature = "heads")]
 pub use self::heads::{
-    Bundle, BundleError, Cover, Proof, SignerHead, SignerLog, Verified, MAX_BUNDLE_DELEGATIONS,
+    Bundle, BundleError, BundleItem, Cover, Proof, SignerHead, SignerLog, MAX_BUNDLE_DELEGATIONS,
     MAX_BUNDLE_HEADS, MAX_BUNDLE_KEYS,
 };
 pub use self::{
