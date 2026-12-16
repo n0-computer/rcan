@@ -19,13 +19,14 @@ pub const MAX_DEPTH: usize = 8;
 ///
 /// Its depth is bounded, each link is issued to the issuer of the next, every
 /// link but an auto delegation is owned by the root, and the capability of
-/// every link and the meet of them all decode. Signatures are checked when a
-/// delegation is decoded, so a chain holds verified links only.
+/// every link and the meet of them all decode. The chain checks no signature:
+/// a [`Delegation`] carries a verified one, unless
+/// [`assume_verified`](rcan::UnverifiedDelegation::assume_verified) built it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent, bound = "")]
 pub struct Chain<C> {
     links: Vec<Delegation<C>>,
-    // The meet of the links' capabilities, kept by `delegate` and `checked`.
+    // The meet of the links' capabilities, kept by `delegate` and `from_links`.
     #[serde(skip)]
     grant: Option<C>,
 }

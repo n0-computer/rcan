@@ -16,6 +16,9 @@ const SHARDS: usize = 64;
 /// The BLAKE3 key derivation context of a memo key.
 const MEMO_CONTEXT: &str = "rcan-util verified signature v1";
 
+/// A hash of every input of a signature check.
+type MemoKey = [u8; blake3::OUT_LEN];
+
 /// The memo keys of verified signatures, by shard.
 static VERIFIED: LazyLock<[Mutex<Generations>; SHARDS]> =
     LazyLock::new(|| std::array::from_fn(|_| Mutex::default()));
@@ -23,16 +26,16 @@ static VERIFIED: LazyLock<[Mutex<Generations>; SHARDS]> =
 /// Two sets of memo keys: the older goes whole when the newer is full.
 #[derive(Default)]
 struct Generations {
-    current: HashSet<[u8; 32]>,
-    previous: HashSet<[u8; 32]>,
+    current: HashSet<MemoKey>,
+    previous: HashSet<MemoKey>,
 }
 
 impl Generations {
-    fn contains(&self, key: &[u8; 32]) -> bool {
+    fn contains(&self, key: &MemoKey) -> bool {
         self.current.contains(key) || self.previous.contains(key)
     }
 
-    fn insert(&mut self, key: [u8; 32]) {
+    fn insert(&mut self, key: MemoKey) {
         if self.current.len() >= MAX_VERIFIED / SHARDS / 2 {
             self.previous = std::mem::take(&mut self.current);
         }
@@ -51,7 +54,7 @@ impl Generations {
 /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid.
 pub fn verify_once<C>(delegation: UnverifiedDelegation<C>) -> Result<Delegation<C>, DecodeError> {
     let key = memo_key(&delegation);
-    let shard = &VERIFIED[usize::from(key[0]) % SHARDS];
+    let shard = shard(&key);
     if lock(shard).contains(&key) {
         return Ok(delegation.assume_verified());
     }
@@ -62,12 +65,18 @@ pub fn verify_once<C>(delegation: UnverifiedDelegation<C>) -> Result<Delegation<
 }
 
 /// Returns the hash of every input of a signature check.
-fn memo_key<C>(delegation: &UnverifiedDelegation<C>) -> [u8; 32] {
+fn memo_key<C>(delegation: &UnverifiedDelegation<C>) -> MemoKey {
     let mut hasher = blake3::Hasher::new_derive_key(MEMO_CONTEXT);
     hasher.update(delegation.issuer().as_bytes());
     hasher.update(&delegation.signature().to_bytes());
     hasher.update(&delegation.signed_message());
     *hasher.finalize().as_bytes()
+}
+
+/// Returns the shard of `key`.
+fn shard(key: &MemoKey) -> &'static Mutex<Generations> {
+    let [first, ..] = key;
+    &VERIFIED[usize::from(*first) % SHARDS]
 }
 
 /// Locks a shard.
@@ -87,7 +96,7 @@ mod tests {
 
     fn is_known<C>(delegation: &UnverifiedDelegation<C>) -> bool {
         let key = memo_key(delegation);
-        lock(&VERIFIED[usize::from(key[0]) % SHARDS]).contains(&key)
+        lock(shard(&key)).contains(&key)
     }
 
     #[test]
