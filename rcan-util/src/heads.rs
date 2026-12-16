@@ -35,14 +35,12 @@ const BODY_LEN: usize = ENCODED_KEY_LEN + SCOPE_LEN + size_of::<u64>() + size_of
 /// The ids of a single signer's detached delegations, in the order they were signed.
 #[derive(Debug, Clone, Default)]
 pub struct SignerLog {
-    leaves: Vec<Hash>,
     mmr: Mmr,
 }
 
 impl SignerLog {
     /// Appends the delegation `id` at the next seq, and returns that seq.
     pub fn push(&mut self, id: DelegationId) -> u64 {
-        self.leaves.push(*id.as_bytes());
         self.mmr.push(id.as_bytes());
         self.mmr.count()
     }
@@ -59,7 +57,7 @@ impl SignerLog {
 
     /// Returns the inclusion proof of the id at `seq`, or `None` outside `1 ..= count`.
     pub fn prove(&self, seq: u64) -> Option<mmr::Proof> {
-        mmr::prove(&self.leaves, seq)
+        self.mmr.prove(seq)
     }
 }
 

@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounded;
+
 /// The most hashes a proof's path or other peaks may hold: a tree of `u64` leaves is 64 high.
 pub const MAX_PROOF_HASHES: usize = 64;
 
@@ -25,11 +27,12 @@ const ROOT_TAG: u8 = 2;
 /// A 32-byte hash of the range.
 pub type Hash = [u8; 32];
 
-/// The peaks of a range, enough to extend it and to compute its root.
+/// A range with every node, enough to extend it, to compute its root and to prove its leaves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mmr {
     count: u64,
-    peaks: Vec<Hash>,
+    // The nodes by height, from the leaf hashes up, left to right.
+    levels: Vec<Vec<Hash>>,
 }
 
 impl Mmr {
@@ -51,19 +54,59 @@ impl Mmr {
     pub fn push(&mut self, input: &Hash) {
         self.count += 1;
         let mut hash = leaf(self.count, input);
-        // Each trailing one bit of the old count is a peak of the height the new node reaches.
-        for _ in 0..(self.count - 1).trailing_ones() {
-            let Some(left) = self.peaks.pop() else {
-                break;
+        for height in 0.. {
+            if self.levels.len() == height {
+                self.levels.push(Vec::new());
+            }
+            let Some(level) = self.levels.get_mut(height) else {
+                return;
             };
-            hash = node(&left, &hash);
+            level.push(hash);
+            if level.len() % 2 == 1 {
+                return;
+            }
+            let [.., left, right] = level.as_slice() else {
+                return;
+            };
+            hash = node(left, right);
         }
-        self.peaks.push(hash);
     }
 
     /// Returns `root(count)`.
     pub fn root(&self) -> Hash {
-        root_of(self.count, &self.peaks)
+        root_of(self.count, &self.peaks())
+    }
+
+    /// Returns the inclusion proof of leaf `i`, or `None` outside `1 ..= count`.
+    pub fn prove(&self, i: u64) -> Option<Proof> {
+        let (position, height, _) = locate(self.count, i)?;
+        let mut index = i - 1;
+        let mut path = Vec::new();
+        for level in self.levels.iter().take(usize::try_from(height).ok()?) {
+            path.push(*level.get(usize::try_from(index ^ 1).ok()?)?);
+            index >>= 1;
+        }
+        let mut peaks = self.peaks();
+        if position >= peaks.len() {
+            return None;
+        }
+        peaks.remove(position);
+        Some(Proof { path, peaks })
+    }
+
+    /// Returns the roots of the perfect trees, largest first.
+    fn peaks(&self) -> Vec<Hash> {
+        let mut start = 0u64;
+        let mut peaks = Vec::new();
+        for height in heights(self.count) {
+            // A tree starts at a multiple of its size, so its root is at the start shifted by
+            // its height.
+            let level = self.levels.get(height as usize);
+            let index = usize::try_from(start >> height).ok();
+            peaks.extend(level.zip(index).and_then(|(level, index)| level.get(index)));
+            start += 1 << height;
+        }
+        peaks
     }
 }
 
@@ -71,38 +114,11 @@ impl Mmr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     /// The siblings from the leaf up to its peak.
+    #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_PROOF_HASHES>")]
     pub path: Vec<Hash>,
     /// The other peaks, largest first, without the leaf's own.
+    #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_PROOF_HASHES>")]
     pub peaks: Vec<Hash>,
-}
-
-/// Returns the inclusion proof of leaf `i` among `leaves`, or `None` outside `1 ..= len`.
-pub fn prove(leaves: &[Hash], i: u64) -> Option<Proof> {
-    let k = u64::try_from(leaves.len()).ok()?;
-    let (position, _, mut index) = locate(k, i)?;
-    let mut path = Vec::new();
-    let mut peaks = Vec::new();
-    let mut rest = leaves;
-    let mut first = 1;
-    for (at, height) in heights(k).enumerate() {
-        let (tree, after) = rest.split_at_checked(1 << height)?;
-        let mut level: Vec<Hash> = (first..).zip(tree).map(|(i, h)| leaf(i, h)).collect();
-        if at == position {
-            while level.len() > 1 {
-                path.push(*level.get(usize::try_from(index ^ 1).ok()?)?);
-                level = parents(&level);
-                index /= 2;
-            }
-        } else {
-            while level.len() > 1 {
-                level = parents(&level);
-            }
-            peaks.extend(level.first());
-        }
-        rest = after;
-        first += 1 << height;
-    }
-    Some(Proof { path, peaks })
 }
 
 /// Returns `true` if `input` is leaf `i` of `root`, a root over `k` leaves, by `proof`.
@@ -168,15 +184,6 @@ fn heights(k: u64) -> impl Iterator<Item = u32> {
     (0..COUNT_BITS)
         .rev()
         .filter(move |height| k & (1 << height) != 0)
-}
-
-/// Returns the level above `level`, whose length is even.
-fn parents(level: &[Hash]) -> Vec<Hash> {
-    let (pairs, _) = level.as_chunks::<2>();
-    pairs
-        .iter()
-        .map(|[left, right]| node(left, right))
-        .collect()
 }
 
 /// Returns the hash of leaf `input` at index `i`.
@@ -257,7 +264,11 @@ mod tests {
                 peaks: hashes(peaks),
             };
             assert_eq!(Mmr::from_leaves(&inputs(k)).root(), root, "{line}");
-            assert_eq!(prove(&inputs(k), i), Some(proof.clone()), "{line}");
+            assert_eq!(
+                Mmr::from_leaves(&inputs(k)).prove(i),
+                Some(proof.clone()),
+                "{line}"
+            );
             assert!(verify(&root, k, i, &input(i), &proof), "{line}");
             proofs += 1;
         }
@@ -267,23 +278,23 @@ mod tests {
     #[test]
     fn every_leaf_proves_under_its_root() {
         for k in [1u64, 2, 3, 5, 7, 8, 13, 64, 100] {
-            let leaves = inputs(k);
-            let root = Mmr::from_leaves(&leaves).root();
+            let mmr = Mmr::from_leaves(&inputs(k));
+            let root = mmr.root();
             for i in 1..=k {
-                let proof = prove(&leaves, i).unwrap();
+                let proof = mmr.prove(i).unwrap();
                 assert!(verify(&root, k, i, &input(i), &proof), "k {k} i {i}");
                 assert!(!verify(&root, k, i, &input(i + 1), &proof));
             }
-            assert!(prove(&leaves, 0).is_none());
-            assert!(prove(&leaves, k + 1).is_none());
+            assert!(mmr.prove(0).is_none());
+            assert!(mmr.prove(k + 1).is_none());
         }
     }
 
     #[test]
     fn a_proof_of_a_moved_leaf_fails() {
-        let leaves = inputs(8);
-        let root = Mmr::from_leaves(&leaves).root();
-        let proof = prove(&leaves, 3).unwrap();
+        let mmr = Mmr::from_leaves(&inputs(8));
+        let root = mmr.root();
+        let proof = mmr.prove(3).unwrap();
         for i in [1, 2, 4, 5, 8] {
             assert!(!verify(&root, 8, i, &input(3), &proof), "i {i}");
         }
@@ -292,12 +303,70 @@ mod tests {
     #[test]
     fn a_proof_shows_every_shorter_root_as_a_prefix() {
         let leaves = inputs(13);
-        let root = Mmr::from_leaves(&leaves).root();
+        let mmr = Mmr::from_leaves(&leaves);
+        let root = mmr.root();
         for m in 0..13u64 {
-            let proof = prove(&leaves, m + 1).unwrap();
+            let proof = mmr.prove(m + 1).unwrap();
             let prefix = prefix_root(&root, 13, m + 1, &input(m + 1), &proof);
             let expected = Mmr::from_leaves(&leaves[..usize::try_from(m).unwrap()]).root();
             assert_eq!(prefix, Some(expected), "m {m}");
+        }
+    }
+
+    #[test]
+    fn a_proof_of_the_wrong_shape_fails() {
+        let mmr = Mmr::from_leaves(&inputs(13));
+        let root = mmr.root();
+        let proof = mmr.prove(5).unwrap();
+        assert!(verify(&root, 13, 5, &input(5), &proof));
+        assert!(!verify(&root, 12, 5, &input(5), &proof));
+        assert!(!verify(&root, 14, 5, &input(5), &proof));
+        let mut short = proof.clone();
+        short.path.pop();
+        let mut long = proof.clone();
+        long.path.push([0; 32]);
+        let mut extra_peak = proof.clone();
+        extra_peak.peaks.push([0; 32]);
+        let mut missing_peak = proof.clone();
+        missing_peak.peaks.pop();
+        let mut swapped = proof.clone();
+        swapped.peaks.swap(0, 1);
+        for wrong in [short, long, extra_peak, missing_peak, swapped] {
+            assert!(!verify(&root, 13, 5, &input(5), &wrong));
+        }
+        let oversized = Proof {
+            path: vec![[0; 32]; MAX_PROOF_HASHES + 1],
+            peaks: Vec::new(),
+        };
+        assert!(!verify(&root, 13, 5, &input(5), &oversized));
+    }
+
+    #[test]
+    fn a_proof_with_too_many_hashes_does_not_deserialize() {
+        let oversized = Proof {
+            path: vec![[0; 32]; MAX_PROOF_HASHES + 1],
+            peaks: Vec::new(),
+        };
+        let encoded = postcard::to_stdvec(&oversized).unwrap();
+        assert!(postcard::from_bytes::<Proof>(&encoded).is_err());
+        let largest = Proof {
+            path: vec![[0; 32]; MAX_PROOF_HASHES],
+            peaks: Vec::new(),
+        };
+        let encoded = postcard::to_stdvec(&largest).unwrap();
+        assert_eq!(postcard::from_bytes::<Proof>(&encoded).unwrap(), largest);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn every_leaf_of_a_random_range_proves(k in 1u64..300, at in proptest::num::u64::ANY) {
+            let i = at % k + 1;
+            let mmr = Mmr::from_leaves(&inputs(k));
+            let proof = mmr.prove(i).unwrap();
+            proptest::prop_assert!(verify(&mmr.root(), k, i, &input(i), &proof));
+            proptest::prop_assert!(!verify(&mmr.root(), k, i, &input(i + 1), &proof));
+            let prefix = Mmr::from_leaves(&inputs(i - 1)).root();
+            proptest::prop_assert_eq!(prefix_root(&mmr.root(), k, i, &input(i), &proof), Some(prefix));
         }
     }
 }

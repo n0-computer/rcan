@@ -8,6 +8,7 @@
     reason = "constructors and getters would all carry it, which hides the few that matter"
 )]
 
+mod bounded;
 mod cache;
 mod chain;
 mod chains;

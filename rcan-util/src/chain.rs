@@ -1,16 +1,11 @@
 //! A bounded chain of delegations, root to leaf.
 
-use std::{fmt, marker::PhantomData};
-
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use n0_error::{e, stack_error};
 use rcan::{Delegation, Expires};
-use serde::{
-    de::{Error as _, SeqAccess, Visitor},
-    Deserialize, Deserializer, Serialize,
-};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
-use crate::Lattice;
+use crate::{bounded, Lattice};
 
 /// The most delegations a single chain may carry, root to leaf.
 pub const MAX_DEPTH: usize = 8;
@@ -319,29 +314,8 @@ impl<C: Lattice> TryFrom<Vec<Delegation<C>>> for Chain<C> {
 
 impl<'de, C: Lattice> Deserialize<'de> for Chain<C> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_seq(LinksVisitor(PhantomData))
-    }
-}
-
-/// Counts links as they arrive, so a peer cannot make a decoder hold a chain it refuses.
-struct LinksVisitor<C>(PhantomData<C>);
-
-impl<'de, C: Lattice> Visitor<'de> for LinksVisitor<C> {
-    type Value = Chain<C>;
-
-    fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "at most {MAX_DEPTH} delegations")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut links = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_DEPTH));
-        while let Some(link) = seq.next_element()? {
-            if links.len() == MAX_DEPTH {
-                return Err(A::Error::custom("delegation chain is too deep"));
-            }
-            links.push(link);
-        }
-        Chain::from_links(links).map_err(A::Error::custom)
+        let links = bounded::deserialize::<_, _, MAX_DEPTH>(deserializer)?;
+        Chain::from_links(links).map_err(D::Error::custom)
     }
 }
 
