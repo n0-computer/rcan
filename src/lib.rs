@@ -571,8 +571,17 @@ impl<C> UnsignedDelegation<C> {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid.
+    /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid, and
+    /// [`DecodeError::WeakKey`] for a key that [`Delegation::decode`] would refuse.
     pub fn with_signature(self, signature: Signature) -> Result<Delegation<C>, DecodeError> {
+        let delegation = &self.0;
+        let owner = delegation.capability_owner().into_iter();
+        for key in [&delegation.issuer, &delegation.audience]
+            .into_iter()
+            .chain(owner)
+        {
+            check_key(key)?;
+        }
         UnverifiedDelegation(Delegation {
             signature,
             ..self.0
@@ -830,6 +839,9 @@ pub enum DecodeError {
     /// The token's signature is invalid.
     #[error("signature verification failed")]
     InvalidSignature,
+    /// A key of the token is of small order, so it would sign any message.
+    #[error("key of small order")]
+    WeakKey,
     /// The token's capability is not a valid encoding of the expected type.
     #[error("capability does not parse as the expected capability type")]
     WrongCapability,
@@ -978,7 +990,20 @@ fn take_chunk<'a, const N: usize>(buf: &mut &'a [u8]) -> Result<&'a [u8; N], Dec
 
 fn take_key(buf: &mut &[u8]) -> Result<VerifyingKey, DecodeError> {
     let bytes = take_chunk::<32>(buf)?;
-    VerifyingKey::from_bytes(bytes).map_err(|_| DecodeError::malformed("invalid key"))
+    let key = VerifyingKey::from_bytes(bytes).map_err(|_| DecodeError::malformed("invalid key"))?;
+    check_key(&key)?;
+    Ok(key)
+}
+
+/// Refuses a key that is not the canonical encoding of its point, or of small order.
+fn check_key(key: &VerifyingKey) -> Result<(), DecodeError> {
+    if key.to_edwards().compress().as_bytes() != key.as_bytes() {
+        return Err(DecodeError::malformed("non-canonical key"));
+    }
+    if key.is_weak() {
+        return Err(e!(DecodeError::WeakKey));
+    }
+    Ok(())
 }
 
 /// Appends postcard's canonical varint encoding of `value` to `out`.

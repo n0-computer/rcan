@@ -605,3 +605,20 @@ fn with_signature_refuses_a_wrong_signature() {
     let err = unsigned.with_signature(of_other_message).unwrap_err();
     assert_matches!(err, DecodeError::InvalidSignature { .. });
 }
+
+#[test]
+fn with_signature_refuses_a_weak_audience() {
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    let weak = ed25519_dalek::VerifyingKey::from_bytes(&identity).unwrap();
+    let unsigned = UnsignedDelegation::new(
+        key(0).verifying_key(),
+        weak,
+        CapabilityOrigin::Issuer,
+        &Rpc::Read,
+        Expires::Never,
+    );
+    let signature = key(0).sign(&unsigned.signed_message());
+    let err = unsigned.with_signature(signature).unwrap_err();
+    assert_matches!(err, DecodeError::WeakKey { .. });
+}
