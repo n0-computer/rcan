@@ -41,6 +41,9 @@ pub const DST: &[u8] = b"rcan-3-delegation";
 /// The length of a key as a delegation names it, without its suite byte.
 pub const KEY_LEN: usize = 32;
 
+/// The length of a key with its suite byte.
+pub const ENCODED_KEY_LEN: usize = 1 + KEY_LEN;
+
 /// The length of an auto delegation's scope.
 pub const SCOPE_LEN: usize = 32;
 
@@ -153,9 +156,26 @@ impl Key {
         }
     }
 
+    /// Returns the suite byte and the 32 bytes of the key, as a delegation writes them.
+    pub fn encode(&self) -> [u8; ENCODED_KEY_LEN] {
+        let mut out = [0u8; ENCODED_KEY_LEN];
+        let (suite, bytes) = out.split_at_mut(1);
+        suite.fill(self.suite as u8);
+        bytes.copy_from_slice(&self.bytes);
+        out
+    }
+
+    /// Decodes a key from its suite byte and 32 bytes.
+    ///
+    /// # Errors
+    ///
+    /// If the suite is unknown, or an Ed25519 key is not canonical or of small order.
+    pub fn decode(bytes: &[u8; ENCODED_KEY_LEN]) -> Result<Self, DecodeError> {
+        Self::take(&mut bytes.as_slice())
+    }
+
     fn encode_into(&self, out: &mut impl Extend<u8>) {
-        out.extend(std::iter::once(self.suite as u8));
-        out.extend(self.bytes);
+        out.extend(self.encode());
     }
 
     /// Takes a key, refusing a non-canonical or small-order Ed25519 key.
