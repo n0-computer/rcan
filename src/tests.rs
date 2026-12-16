@@ -730,3 +730,30 @@ fn v2_encoding_writes_the_vectors() {
         assert_eq!(delegation.encode(), vector.bytes, "{}", vector.name);
     }
 }
+
+#[test]
+fn never_sorts_after_every_moment() {
+    assert!(Expires::At(0) < Expires::At(1));
+    assert!(Expires::At(u64::MAX) < Expires::Never);
+    let soonest = [Expires::Never, Expires::At(7), Expires::At(3)]
+        .into_iter()
+        .min();
+    assert_eq!(soonest, Some(Expires::At(3)));
+}
+
+#[test]
+fn until_rounds_down_and_refuses_before_the_epoch() {
+    let time = SystemTime::UNIX_EPOCH + Duration::from_millis(1_999);
+    assert_eq!(Expires::until(time), Some(Expires::At(1)));
+    let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+    assert_eq!(Expires::until(before), None);
+}
+
+#[test]
+fn nothing_is_valid_before_the_epoch() {
+    let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+    assert!(!Expires::Never.is_valid_at(before));
+    assert!(!Expires::At(u64::MAX).is_valid_at(before));
+    assert!(Expires::At(1).is_valid_at(SystemTime::UNIX_EPOCH + Duration::from_secs(1)));
+    assert!(!Expires::At(1).is_valid_at(SystemTime::UNIX_EPOCH + Duration::from_secs(2)));
+}

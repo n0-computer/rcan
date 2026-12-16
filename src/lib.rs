@@ -633,37 +633,42 @@ pub enum CapabilityOrigin {
 }
 
 /// When a delegation expires.
-#[derive(Clone, Debug, PartialEq, Eq, derive_more::Display)]
+///
+/// Expiries are ordered, with [`Expires::Never`] after every moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, derive_more::Display)]
 pub enum Expires {
-    /// The delegation never expires.
-    #[display("never")]
-    Never,
     /// The delegation is valid until the given Unix timestamp (in seconds).
     #[display("{_0}")]
     At(u64),
+    /// The delegation never expires.
+    #[display("never")]
+    Never,
 }
 
 impl Expires {
     /// Returns an expiry `duration` from now.
     pub fn valid_for(duration: Duration) -> Self {
-        Self::At(
-            (SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .expect("now is after UNIX_EPOCH")
-                + duration)
-                .as_secs(),
-        )
+        Self::until(SystemTime::now() + duration).unwrap_or(Self::At(0))
+    }
+
+    /// Returns an expiry at `time`, rounded down to a second, or `None` before the epoch.
+    ///
+    /// Rounding down keeps a delegation from outlasting the time it was asked for.
+    pub fn until(time: SystemTime) -> Option<Self> {
+        let since_epoch = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        Some(Self::At(since_epoch.as_secs()))
     }
 
     /// Returns `true` if the delegation is still valid at `time`.
+    ///
+    /// Nothing is valid at a time before the epoch.
     pub fn is_valid_at(&self, time: SystemTime) -> bool {
-        let time = time
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("time must be after UNIX_EPOCH")
-            .as_secs();
+        let Ok(since_epoch) = time.duration_since(SystemTime::UNIX_EPOCH) else {
+            return false;
+        };
         match self {
             Expires::Never => true,
-            Expires::At(expiry) => *expiry >= time,
+            Expires::At(expiry) => *expiry >= since_epoch.as_secs(),
         }
     }
 }
@@ -755,7 +760,7 @@ impl Authorizer {
             }
             if !proof.expires().is_valid_at(now) {
                 return Err(e!(InvocationError::Expired {
-                    expiry: proof.expires().clone(),
+                    expiry: *proof.expires(),
                 }));
             }
             // Auto-delegations have no owner. The chain still has to start at the principal,
