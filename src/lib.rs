@@ -177,7 +177,7 @@ impl<C> Delegation<C> {
     /// This is identical to [`encode`](Delegation::encode) but avoids an
     /// allocation when the caller can provide a buffer.
     pub fn encode_into(&self, out: &mut impl Extend<u8>) {
-        out.extend(std::iter::once(2));
+        out.extend(std::iter::once(VERSION_2));
         encode_body(self, out);
         out.extend(self.signature.to_bytes());
     }
@@ -343,10 +343,42 @@ impl<C: CapabilityEncoding> Delegation<C> {
     /// [`decode`]: Delegation::decode
     /// [`verify`]: UnverifiedDelegation::verify
     pub fn decode_unverified(bytes: &[u8]) -> Result<UnverifiedDelegation<C>, DecodeError> {
+        let (delegation, rest) = Self::decode_prefix(bytes)?;
+        if !rest.is_empty() {
+            return Err(DecodeError::malformed("non canonical encoding of payload"));
+        }
+        Ok(delegation)
+    }
+
+    /// Decodes a delegation from the front of `bytes`, and returns it with the bytes after it.
+    ///
+    /// A delegation has no outer length, so this is how to read one that more
+    /// bytes follow. It runs the checks of [`decode_unverified`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ed25519_dalek::SigningKey;
+    /// use rcan::{Delegation, Expires};
+    ///
+    /// let key = SigningKey::from_bytes(&[0u8; 32]);
+    /// let mut bytes = Delegation::issue(&key, key.verifying_key(), &7u32, Expires::Never).encode();
+    /// bytes.extend_from_slice(b"body");
+    ///
+    /// let (unverified, rest) = Delegation::<u32>::decode_prefix(&bytes).unwrap();
+    /// assert_eq!(rest, b"body");
+    /// assert_eq!(unverified.verify().unwrap().capability(), 7);
+    /// ```
+    ///
+    /// [`decode_unverified`]: Delegation::decode_unverified
+    pub fn decode_prefix(bytes: &[u8]) -> Result<(UnverifiedDelegation<C>, &[u8]), DecodeError> {
         match bytes.split_first() {
             None => Err(DecodeError::malformed("token is empty")),
             Some((0x01, _)) | Some((0x20, _)) => Err(e!(DecodeError::UnsupportedV1)),
-            Some((0x02, bytes)) => decode_v2(bytes),
+            Some((&VERSION_2, mut rest)) => {
+                let delegation = decode_v2(&mut rest)?;
+                Ok((delegation, rest))
+            }
             Some((v, _)) => Err(DecodeError::malformed(format!(
                 "unknown version byte {:#x}",
                 v
@@ -783,6 +815,9 @@ pub enum InvocationError {
 /// ed25519-signed data. Exposed for applications that re-verify signatures.
 pub const DST: &[u8] = b"rcan-2-delegation";
 
+/// The version byte of a v2 delegation.
+const VERSION_2: u8 = 0x02;
+
 pub(crate) const BASE32_LOWER_NOPAD: data_encoding::Encoding = data_encoding_macro::new_encoding!(
     symbols: "abcdefghijklmnopqrstuvwxyz234567",
 );
@@ -809,21 +844,11 @@ fn encode_body<C>(delegation: &Delegation<C>, out: &mut impl Extend<u8>) {
     out.extend(delegation.capability_bytes.iter().copied());
 }
 
-fn decode_v2<C: CapabilityEncoding>(bytes: &[u8]) -> Result<UnverifiedDelegation<C>, DecodeError> {
-    if bytes.len() < SIGNATURE_LENGTH {
-        return Err(DecodeError::malformed("invalid signature length"));
-    }
-    let (body_bytes, sig_bytes) = bytes.split_at(bytes.len() - SIGNATURE_LENGTH);
-    let mut body = body_bytes;
-    let delegation = decode_body::<C>(&mut body)?;
-    if !body.is_empty() {
-        return Err(DecodeError::malformed("non canonical encoding of payload"));
-    }
-    let signature = Signature::from_bytes(
-        sig_bytes
-            .try_into()
-            .map_err(|_| DecodeError::malformed("invalid signature length"))?,
-    );
+fn decode_v2<C: CapabilityEncoding>(
+    buf: &mut &[u8],
+) -> Result<UnverifiedDelegation<C>, DecodeError> {
+    let delegation = decode_body::<C>(buf)?;
+    let signature = Signature::from_bytes(take_chunk::<SIGNATURE_LENGTH>(buf)?);
     Ok(UnverifiedDelegation(Delegation {
         signature,
         ..delegation

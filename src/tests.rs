@@ -559,3 +559,17 @@ fn auto_delegation_at_chain_start() {
     assert_matches!(&err, InvocationError::ChainBroken { expected, found, .. }
         if expected == &service.verifying_key() && found == &alice.verifying_key());
 }
+
+#[test]
+fn decode_prefix_returns_the_bytes_after_the_delegation() {
+    let good = delegation();
+    for tail in [&b""[..], b"\x00", b"a body of some length"] {
+        let bytes = [good.encode().as_slice(), tail].concat();
+        let (unverified, rest) = Delegation::<Rpc>::decode_prefix(&bytes).unwrap();
+        assert_eq!(rest, tail);
+        assert_eq!(unverified.verify().unwrap(), good);
+    }
+    let bytes = good.encode();
+    let err = Delegation::<Rpc>::decode_prefix(&bytes[..bytes.len() - 1]).unwrap_err();
+    assert_matches!(&err, DecodeError::Malformed { reason, .. } if reason.contains("truncated"));
+}
