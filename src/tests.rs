@@ -4,8 +4,8 @@ use n0_future::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Authorizer, Capability, CapabilityOrigin, DecodeError, Delegation, Expires, InvocationError,
-    OpaqueCapability, UnsignedDelegation, BASE32_LOWER_NOPAD, DST,
+    Authorizer, Capability, CapabilityEncoding, CapabilityOrigin, DecodeError, Delegation, Expires,
+    InvocationError, OpaqueCapability, UnsignedDelegation, BASE32_LOWER_NOPAD, DST,
 };
 
 /// An example capability type for testing.
@@ -621,4 +621,112 @@ fn with_signature_refuses_a_weak_audience() {
     let signature = key(0).sign(&unsigned.signed_message());
     let err = unsigned.with_signature(signature).unwrap_err();
     assert_matches!(err, DecodeError::WeakKey { .. });
+}
+
+const V2_VECTORS: &str = include_str!("vectors/v2.txt");
+
+/// A single case of `vectors/v2.txt`.
+struct Vector {
+    name: &'static str,
+    bytes: Vec<u8>,
+    id: &'static str,
+    verdict: &'static str,
+}
+
+fn v2_vectors() -> Vec<Vector> {
+    let mut vectors = Vec::new();
+    let mut name = "";
+    let mut lines = V2_VECTORS.lines();
+    while let Some(line) = lines.next() {
+        if let Some(comment) = line.strip_prefix("# ") {
+            name = comment;
+            continue;
+        }
+        let Some(bytes) = line.strip_prefix("delegation = ") else {
+            continue;
+        };
+        let id = lines.next().unwrap().strip_prefix("id = ").unwrap();
+        let verdict = lines.next().unwrap().strip_prefix("verdict = ").unwrap();
+        vectors.push(Vector {
+            name,
+            bytes: hex::decode(bytes).unwrap(),
+            id,
+            verdict,
+        });
+    }
+    vectors
+}
+
+fn verdict(bytes: &[u8]) -> &'static str {
+    match Delegation::<OpaqueCapability>::decode(bytes) {
+        Ok(_) => "ok",
+        Err(DecodeError::Malformed { .. }) => "refused: malformed",
+        Err(DecodeError::UnsupportedV1 { .. }) => "refused: v1",
+        Err(DecodeError::WeakKey { .. }) => "refused: weak key",
+        Err(DecodeError::InvalidSignature { .. }) => "refused: signature",
+        Err(err) => panic!("not a decode verdict: {err}"),
+    }
+}
+
+#[test]
+fn v2_vectors_decode_to_their_verdicts() {
+    let vectors = v2_vectors();
+    assert_eq!(vectors.len(), 23);
+    for vector in vectors {
+        assert_eq!(verdict(&vector.bytes), vector.verdict, "{}", vector.name);
+        let Ok(delegation) = Delegation::<OpaqueCapability>::decode(&vector.bytes) else {
+            continue;
+        };
+        assert_eq!(delegation.encode(), vector.bytes, "{}", vector.name);
+        let id = blake3::hash(&delegation.signed_message());
+        assert_eq!(id.to_hex().as_str(), vector.id, "{}", vector.name);
+    }
+}
+
+#[test]
+fn v2_encoding_writes_the_vectors() {
+    let opaque = |bytes: &[u8]| OpaqueCapability::decode(bytes).unwrap();
+    let written = [
+        Delegation::issue(
+            &key(0),
+            key(1).verifying_key(),
+            &opaque(&[1]),
+            Expires::At(4_102_444_800),
+        ),
+        Delegation::issue(
+            &key(0),
+            key(1).verifying_key(),
+            &opaque(&[2]),
+            Expires::Never,
+        ),
+        Delegation::auto_delegate(
+            &key(0),
+            key(1).verifying_key(),
+            &opaque(&[0]),
+            Expires::Never,
+        ),
+        Delegation::delegate(
+            &key(3),
+            key(4).verifying_key(),
+            key(2).verifying_key(),
+            &opaque(b"portal/ws/w/"),
+            Expires::At(1_900_000_000),
+        ),
+        Delegation::issue(
+            &key(5),
+            key(5).verifying_key(),
+            &opaque(&[]),
+            Expires::Never,
+        ),
+        Delegation::issue(
+            &key(0),
+            key(1).verifying_key(),
+            &opaque(&[7; 200]),
+            Expires::Never,
+        ),
+    ];
+    let vectors = v2_vectors();
+    for (delegation, vector) in written.iter().zip(&vectors) {
+        assert_eq!(delegation.encode(), vector.bytes, "{}", vector.name);
+    }
 }

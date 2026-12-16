@@ -26,6 +26,7 @@ serde_bytes = "0.11"
 smallvec = { version = "1", features = ["const_generics"] }
 
 [dev-dependencies]
+blake3 = "1.8"
 hex = "0.4.3"
 assert_matches = "1.5.0"
 ron = "0.12"
