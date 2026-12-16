@@ -8,7 +8,6 @@
     reason = "constructors and getters would all carry it, which hides the few that matter"
 )]
 
-mod cache;
 mod chain;
 mod chains;
 mod commitment;
@@ -23,7 +22,6 @@ pub mod testing;
 mod tests;
 
 pub use self::{
-    cache::verify_once,
     chain::{Chain, ChainError, MAX_DEPTH},
     chains::{Chains, SessionChain},
     commitment::{Commitment, CommitmentError, DIGEST_LEN},

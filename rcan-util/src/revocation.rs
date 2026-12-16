@@ -241,18 +241,4 @@ mod tests {
         let revocation = Revocation::of_link(&chain, 1, &key(1)).unwrap();
         assert_eq!(revocation.target(), DelegationId::from(&chain.links()[1]));
     }
-
-    #[test]
-    fn a_revocation_of_a_copy_signed_again_matches_the_link() {
-        let chain = setup_chain();
-        let mut encoded = chain.links()[0].encode();
-        let last = encoded.len() - 1;
-        encoded[last] ^= 1;
-        let copy = Delegation::<Bits>::decode_unverified(&encoded)
-            .unwrap()
-            .assume_verified();
-        assert_ne!(&copy, &chain.links()[0]);
-        let revocation = Revocation::new(&key(1), copy);
-        assert_eq!(revocation.check(&chain).unwrap(), 0);
-    }
 }

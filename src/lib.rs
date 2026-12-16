@@ -42,8 +42,7 @@ pub trait Capability: CapabilityEncoding {
 /// as raw bytes; turn it into a typed `Delegation<C>` with
 /// [`try_with_capability_type`](Delegation::try_with_capability_type).
 ///
-/// Its signature is verified, unless
-/// [`UnverifiedDelegation::assume_verified`] built it.
+/// Its signature is verified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delegation<C = OpaqueCapability> {
     issuer: VerifyingKey,
@@ -208,6 +207,14 @@ impl<C> Delegation<C> {
         encode_body(self, &mut message);
         message
     }
+
+    // Every way into a `Delegation` from outside bytes or an outside signer ends here.
+    fn verify(self) -> Result<Self, DecodeError> {
+        self.issuer
+            .verify_strict(&self.message(), &self.signature)
+            .map_err(|_| e!(DecodeError::InvalidSignature))?;
+        Ok(self)
+    }
 }
 
 impl<C: CapabilityEncoding> Delegation<C> {
@@ -330,52 +337,18 @@ impl<C: CapabilityEncoding> Delegation<C> {
     /// and other [`DecodeError`]s if the token is malformed or its signature is
     /// invalid.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Self::decode_unverified(bytes)?.verify()
-    }
-
-    /// Decodes a delegation without verifying its signature.
-    ///
-    /// This runs every check of [`decode`] except the signature check, and
-    /// decodes the capability as `C`. Call [`verify`] to check the signature.
-    /// Your own checks on the issuer or the capability can run first, so a
-    /// delegation that they refuse costs no signature check. For bytes that
-    /// you verified before, for example delegations in your own store, the
-    /// getters of [`UnverifiedDelegation`] give the fields without any check.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`decode`], except
-    /// [`DecodeError::InvalidSignature`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ed25519_dalek::SigningKey;
-    /// use rcan::{Delegation, Expires};
-    ///
-    /// let key = SigningKey::from_bytes(&[0u8; 32]);
-    /// let bytes = Delegation::issue(&key, key.verifying_key(), &7u32, Expires::Never).encode();
-    ///
-    /// let unverified = Delegation::<u32>::decode_unverified(&bytes).unwrap();
-    /// assert_eq!(unverified.issuer(), &key.verifying_key());
-    /// let delegation = unverified.verify().unwrap();
-    /// assert_eq!(delegation.capability(), 7);
-    /// ```
-    ///
-    /// [`decode`]: Delegation::decode
-    /// [`verify`]: UnverifiedDelegation::verify
-    pub fn decode_unverified(bytes: &[u8]) -> Result<UnverifiedDelegation<C>, DecodeError> {
-        let (delegation, rest) = Self::decode_prefix(bytes)?;
+        let (delegation, rest) = Self::decode_unchecked(bytes)?;
         if !rest.is_empty() {
             return Err(DecodeError::malformed("non canonical encoding of payload"));
         }
-        Ok(delegation)
+        delegation.verify()
     }
 
     /// Decodes a delegation from the front of `bytes`, and returns it with the bytes after it.
     ///
     /// A delegation has no outer length, so this is how to read one that more
-    /// bytes follow. It runs the checks of [`decode_unverified`].
+    /// bytes follow. It runs the checks of [`decode`](Delegation::decode),
+    /// the signature check included.
     ///
     /// # Examples
     ///
@@ -387,18 +360,22 @@ impl<C: CapabilityEncoding> Delegation<C> {
     /// let mut bytes = Delegation::issue(&key, key.verifying_key(), &7u32, Expires::Never).encode();
     /// bytes.extend_from_slice(b"body");
     ///
-    /// let (unverified, rest) = Delegation::<u32>::decode_prefix(&bytes).unwrap();
+    /// let (delegation, rest) = Delegation::<u32>::decode_prefix(&bytes).unwrap();
     /// assert_eq!(rest, b"body");
-    /// assert_eq!(unverified.verify().unwrap().capability(), 7);
+    /// assert_eq!(delegation.capability(), 7);
     /// ```
-    ///
-    /// [`decode_unverified`]: Delegation::decode_unverified
-    pub fn decode_prefix(bytes: &[u8]) -> Result<(UnverifiedDelegation<C>, &[u8]), DecodeError> {
+    pub fn decode_prefix(bytes: &[u8]) -> Result<(Self, &[u8]), DecodeError> {
+        let (delegation, rest) = Self::decode_unchecked(bytes)?;
+        Ok((delegation.verify()?, rest))
+    }
+
+    // Runs every check but the signature's, so callers must verify the result.
+    fn decode_unchecked(bytes: &[u8]) -> Result<(Self, &[u8]), DecodeError> {
         match bytes.split_first() {
             None => Err(DecodeError::malformed("token is empty")),
             Some((0x01, _)) | Some((0x20, _)) => Err(e!(DecodeError::UnsupportedV1)),
             Some((&VERSION_2, mut rest)) => {
-                let delegation = decode_v2(&mut rest)?;
+                let delegation = decode_v2::<C>(&mut rest)?;
                 Ok((delegation, rest))
             }
             Some((v, _)) => Err(DecodeError::malformed(format!(
@@ -450,96 +427,6 @@ impl<'de, C: CapabilityEncoding> Deserialize<'de> for Delegation<C> {
             Self::decode(&bytes)
         };
         delegation.map_err(D::Error::custom)
-    }
-}
-
-/// A decoded delegation whose signature is not verified yet.
-///
-/// [`Delegation::decode_unverified`] returns it. Its getters return values
-/// that are not authenticated. [`verify`] turns it into a [`Delegation`], and
-/// so does [`assume_verified`] for a signature checked before.
-///
-/// [`verify`]: UnverifiedDelegation::verify
-/// [`assume_verified`]: UnverifiedDelegation::assume_verified
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnverifiedDelegation<C = OpaqueCapability>(Delegation<C>);
-
-impl<C> UnverifiedDelegation<C> {
-    /// Returns the signature, not verified.
-    pub fn signature(&self) -> &Signature {
-        self.0.signature()
-    }
-
-    /// Returns the public key of the issuer, not authenticated.
-    pub fn issuer(&self) -> &VerifyingKey {
-        self.0.issuer()
-    }
-
-    /// Returns the public key of the audience, not authenticated.
-    pub fn audience(&self) -> &VerifyingKey {
-        self.0.audience()
-    }
-
-    /// Returns the origin of the capability, not authenticated.
-    pub fn capability_origin(&self) -> &CapabilityOrigin {
-        self.0.capability_origin()
-    }
-
-    /// Returns the owner of the capability, not authenticated.
-    ///
-    /// Returns `None` for an auto-delegation, as
-    /// [`Delegation::capability_owner`] does.
-    pub fn capability_owner(&self) -> Option<&VerifyingKey> {
-        self.0.capability_owner()
-    }
-
-    /// Returns when the delegation expires, not authenticated.
-    pub fn expires(&self) -> &Expires {
-        self.0.expires()
-    }
-
-    /// Returns the encoded capability bytes, not authenticated.
-    pub fn capability_bytes(&self) -> &[u8] {
-        self.0.capability_bytes()
-    }
-
-    /// Returns the message that the issuer signs.
-    ///
-    /// See [`Delegation::signed_message`].
-    pub fn signed_message(&self) -> Vec<u8> {
-        self.0.signed_message()
-    }
-
-    /// Verifies the signature and returns the delegation.
-    ///
-    /// The check is `verify_strict` of `ed25519-dalek`, as in
-    /// [`Delegation::decode`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid.
-    pub fn verify(self) -> Result<Delegation<C>, DecodeError> {
-        self.0
-            .issuer
-            .verify_strict(&self.0.message(), &self.0.signature)
-            .map_err(|_| e!(DecodeError::InvalidSignature))?;
-        Ok(self.0)
-    }
-
-    /// Returns the delegation without verifying its signature.
-    ///
-    /// Use it only for a delegation whose signature was verified before, for
-    /// example one read back from a store that keeps only verified delegations,
-    /// or one a cache of verified signatures knows.
-    pub fn assume_verified(self) -> Delegation<C> {
-        self.0
-    }
-}
-
-impl<C: CapabilityEncoding> UnverifiedDelegation<C> {
-    /// Decodes and returns the capability, not authenticated.
-    pub fn capability(&self) -> C {
-        self.0.capability()
     }
 }
 
@@ -614,10 +501,10 @@ impl<C> UnsignedDelegation<C> {
     ///
     /// Returns [`DecodeError::InvalidSignature`] if the signature is invalid.
     pub fn with_signature(self, signature: Signature) -> Result<Delegation<C>, DecodeError> {
-        UnverifiedDelegation(Delegation {
+        Delegation {
             signature,
             ..self.0
-        })
+        }
         .verify()
     }
 }
@@ -979,15 +866,13 @@ fn encode_body<C>(delegation: &Delegation<C>, out: &mut impl Extend<u8>) {
     out.extend(delegation.capability_bytes.iter().copied());
 }
 
-fn decode_v2<C: CapabilityEncoding>(
-    buf: &mut &[u8],
-) -> Result<UnverifiedDelegation<C>, DecodeError> {
+fn decode_v2<C: CapabilityEncoding>(buf: &mut &[u8]) -> Result<Delegation<C>, DecodeError> {
     let delegation = decode_body::<C>(buf)?;
     let signature = Signature::from_bytes(take_chunk::<SIGNATURE_LENGTH>(buf)?);
-    Ok(UnverifiedDelegation(Delegation {
+    Ok(Delegation {
         signature,
         ..delegation
-    }))
+    })
 }
 
 fn decode_body<C: CapabilityEncoding>(buf: &mut &[u8]) -> Result<Delegation<C>, DecodeError> {

@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use n0_error::{e, stack_error};
-use rcan::{Capability, CapabilityEncoding, DecodeError, Delegation, UnverifiedDelegation};
+use rcan::{Capability, CapabilityEncoding, DecodeError, Delegation};
 
 use crate::Tag;
 
@@ -49,9 +49,7 @@ impl<T: Tag> Commitment<T> {
     /// # Errors
     ///
     /// If the delegation does not decode, or the body does not match the digest.
-    pub fn decode_with_body(
-        bytes: &[u8],
-    ) -> Result<(UnverifiedDelegation<Self>, &[u8]), CommitmentError> {
+    pub fn decode_with_body(bytes: &[u8]) -> Result<(Delegation<Self>, &[u8]), CommitmentError> {
         let (delegation, body) = Delegation::<Self>::decode_prefix(bytes)?;
         if delegation.capability().digest != Self::of(body).digest {
             return Err(e!(CommitmentError::BodyMismatch));
@@ -133,7 +131,6 @@ mod tests {
             delegation.signed_message().len(),
             17 + 32 + 32 + 1 + 1 + 1 + 1 + 12 + DIGEST_LEN
         );
-        delegation.verify().unwrap();
     }
 
     #[test]

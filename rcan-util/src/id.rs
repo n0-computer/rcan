@@ -1,6 +1,6 @@
 //! Ids of delegations that do not depend on their signatures.
 
-use rcan::{Delegation, UnsignedDelegation, UnverifiedDelegation};
+use rcan::{Delegation, UnsignedDelegation};
 use serde::{Deserialize, Serialize};
 
 /// The BLAKE3 key derivation context of a delegation id.
@@ -39,12 +39,6 @@ impl<C> From<&Delegation<C>> for DelegationId {
     }
 }
 
-impl<C> From<&UnverifiedDelegation<C>> for DelegationId {
-    fn from(delegation: &UnverifiedDelegation<C>) -> Self {
-        Self::from_signed_message(&delegation.signed_message())
-    }
-}
-
 impl<C> From<&UnsignedDelegation<C>> for DelegationId {
     fn from(delegation: &UnsignedDelegation<C>) -> Self {
         Self::from_signed_message(&delegation.signed_message())
@@ -63,7 +57,7 @@ mod tests {
     }
 
     #[test]
-    fn two_signatures_of_one_delegation_share_its_id() {
+    fn the_id_does_not_cover_the_signature() {
         let unsigned = UnsignedDelegation::new(
             key(0).verifying_key(),
             key(1).verifying_key(),
@@ -74,16 +68,9 @@ mod tests {
         .unwrap();
         let signed = unsigned
             .clone()
-            .with_signature(key(0).sign(&unsigned.signed_message()));
-        let encoded = signed.unwrap().encode();
-        let mut other_signature = encoded.clone();
-        let tail = other_signature.len() - 1;
-        other_signature[tail] ^= 1;
-        let first = Delegation::<u32>::decode_unverified(&encoded).unwrap();
-        let second = Delegation::<u32>::decode_unverified(&other_signature).unwrap();
-        assert_ne!(first.signature(), second.signature());
-        assert_eq!(DelegationId::from(&first), DelegationId::from(&second));
-        assert_eq!(DelegationId::from(&first), DelegationId::from(&unsigned));
+            .with_signature(key(0).sign(&unsigned.signed_message()))
+            .unwrap();
+        assert_eq!(DelegationId::from(&signed), DelegationId::from(&unsigned));
     }
 
     #[test]
@@ -109,16 +96,17 @@ mod tests {
             if let Some(hex) = line.strip_prefix("delegation = ") {
                 bytes = hex::decode(hex).unwrap();
             }
-            let Some(id) = line.strip_prefix("id = ") else {
+            let Some(id) = line.strip_prefix("id = ").filter(|id| !id.is_empty()) else {
                 continue;
             };
-            let Ok(delegation) = Delegation::<rcan::OpaqueCapability>::decode_unverified(&bytes)
-            else {
-                continue;
-            };
-            assert_eq!(hex::encode(DelegationId::from(&delegation).as_bytes()), id);
-            checked += 1;
+            let payload = &bytes[1..bytes.len() - ed25519_dalek::SIGNATURE_LENGTH];
+            let expected = DelegationId::from_signed_message(&[rcan::DST, payload].concat());
+            assert_eq!(hex::encode(expected.as_bytes()), id);
+            if let Ok(delegation) = Delegation::<rcan::OpaqueCapability>::decode(&bytes) {
+                assert_eq!(DelegationId::from(&delegation), expected);
+                checked += 1;
+            }
         }
-        assert_eq!(checked, 10);
+        assert_eq!(checked, 6);
     }
 }
