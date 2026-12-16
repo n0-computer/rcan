@@ -51,6 +51,13 @@ impl<C> From<&UnsignedDelegation<C>> for DelegationId {
     }
 }
 
+#[cfg(feature = "heads")]
+impl<C> From<&rcan::v3::Header<C>> for DelegationId {
+    fn from(header: &rcan::v3::Header<C>) -> Self {
+        Self::from_signed_message(&header.signed_message())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
@@ -120,5 +127,26 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 10);
+    }
+
+    #[cfg(feature = "heads")]
+    #[test]
+    fn the_ids_equal_the_v3_vectors() {
+        let mut checked = 0;
+        let mut bytes = Vec::new();
+        for line in include_str!("../../src/vectors/v3.txt").lines() {
+            if let Some(hex) = line.strip_prefix("delegation = ") {
+                bytes = hex::decode(hex).unwrap();
+            }
+            let Some(id) = line.strip_prefix("id = ").filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let delegation =
+                rcan::v3::Delegation::<rcan::OpaqueCapability>::decode_unverified(&bytes);
+            let id_of_header = DelegationId::from(delegation.unwrap().header());
+            assert_eq!(hex::encode(id_of_header.as_bytes()), id);
+            checked += 1;
+        }
+        assert_eq!(checked, 11);
     }
 }

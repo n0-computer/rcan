@@ -2,8 +2,9 @@
 //!
 //! ```text
 //! log     = the ids of a signer's detached delegations, seq 1 .. count, as mmr leaves
-//! message = "rcan-3 signer head" || scope(32) || key(signer) || u64le(count) || root(32)
-//! head    = key(signer) || scope(32) || u64le(count) || root(32) || signature
+//! body    = key(signer) || scope(32) || u64le(count) || root(32)
+//! message = "rcan-3 signer head" || body
+//! head    = body || signature
 //! ```
 //!
 //! A [`Bundle`] carries delegations, the heads covering the detached ones, the
@@ -17,14 +18,26 @@ use rcan::{
         Auth, Delegation, Key, PublicKey, SecretKey, SignError, Signature, UnverifiedDelegation,
         VerifyError, ENCODED_KEY_LEN, SCOPE_LEN,
     },
-    DecodeError, OpaqueCapability,
+    DecodeError,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    bounded,
     mmr::{self, Hash, Mmr},
     DelegationId,
 };
+
+mod ser;
+
+/// The most delegations, and so proofs, a bundle may carry.
+pub const MAX_BUNDLE_DELEGATIONS: usize = 1024;
+
+/// The most heads a bundle may carry.
+pub const MAX_BUNDLE_HEADS: usize = 64;
+
+/// The most public keys a bundle may carry.
+pub const MAX_BUNDLE_KEYS: usize = 64;
 
 /// The domain separation tag in front of a head's signed message.
 const HEAD_DST: &[u8] = b"rcan-3 signer head";
@@ -85,13 +98,13 @@ impl SignerHead {
         log: &SignerLog,
     ) -> Result<Self, SignError> {
         let signer = key.public().key();
-        let message = signed_message(&signer, &scope, log.count(), &log.root());
+        let body = encode_body(&signer, &scope, log.count(), &log.root());
         Ok(Self {
             signer,
             scope,
             count: log.count(),
             root: log.root(),
-            signature: key.sign(&message)?,
+            signature: key.sign(&[HEAD_DST, &body].concat())?,
         })
     }
 
@@ -124,8 +137,8 @@ impl SignerHead {
         if key.key() != self.signer {
             return Err(e!(VerifyError::WrongKey));
         }
-        let message = signed_message(&self.signer, &self.scope, self.count, &self.root);
-        key.verify(&message, &self.signature)
+        let body = encode_body(&self.signer, &self.scope, self.count, &self.root);
+        key.verify(&[HEAD_DST, &body].concat(), &self.signature)
     }
 
     /// Returns `true` if `proof` shows `id` at `seq` among the ids the head covers.
@@ -135,11 +148,7 @@ impl SignerHead {
 
     /// Returns the bytes of the head.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(BODY_LEN + self.signer.suite().signature_len());
-        out.extend_from_slice(&self.signer.encode());
-        out.extend_from_slice(&self.scope);
-        out.extend_from_slice(&self.count.to_le_bytes());
-        out.extend_from_slice(&self.root);
+        let mut out = encode_body(&self.signer, &self.scope, self.count, &self.root);
         self.signature.encode_into(&mut out);
         out
     }
@@ -182,71 +191,139 @@ pub struct Proof {
     pub mmr: mmr::Proof,
 }
 
+/// The head and seq covering a detached delegation of a [`Bundle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cover {
+    /// The index of the head in [`Bundle::heads`].
+    pub head: u32,
+    /// The position of the delegation's id in the signer's log.
+    pub seq: u64,
+}
+
+/// A delegation of a [`Bundle`] with the head covering it, `None` for an inline signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verified {
+    /// The delegation.
+    pub delegation: Delegation,
+    /// The head and seq covering it, if it is detached.
+    pub cover: Option<Cover>,
+}
+
 /// Delegations with what authenticates them: heads, public keys and proofs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundle {
-    /// The encoded delegations.
-    pub delegations: Vec<Vec<u8>>,
-    /// The encoded heads covering the detached delegations.
-    pub heads: Vec<Vec<u8>>,
-    /// The encoded public keys of the issuers and signers named by key id.
-    pub keys: Vec<Vec<u8>>,
+    /// The delegations.
+    #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_BUNDLE_DELEGATIONS>")]
+    pub delegations: Vec<UnverifiedDelegation>,
+    /// The heads covering the detached delegations.
+    #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_BUNDLE_HEADS>")]
+    pub heads: Vec<SignerHead>,
+    /// The public keys of the issuers and signers named by key id.
+    #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_BUNDLE_KEYS>")]
+    pub keys: Vec<PublicKey>,
     /// A proof per delegation, `None` for an inline one, in the order of the delegations.
+    #[serde(deserialize_with = "bounded::deserialize::<_, _, MAX_BUNDLE_DELEGATIONS>")]
     pub proofs: Vec<Option<Proof>>,
 }
 
 impl Bundle {
-    /// Verifies every head once and every delegation, and returns the delegations.
+    /// Verifies every delegation, and each head a proof refers to once, under `scope`.
     ///
     /// # Errors
     ///
-    /// If an item does not decode or verify, or a detached delegation is not covered.
-    pub fn verify(&self) -> Result<Vec<Delegation<OpaqueCapability>>, BundleError> {
+    /// If a delegation or a head does not verify, a head has another scope, a
+    /// signer signed two roots at one count, or a detached delegation is not
+    /// covered.
+    pub fn verify(&self, scope: &[u8; SCOPE_LEN]) -> Result<Vec<Verified>, BundleError> {
+        self.check_sizes()?;
+        let keys: HashMap<Key, &PublicKey> = self.keys.iter().map(|key| (key.key(), key)).collect();
+        let public = |at: usize, key: &Key| {
+            let inline = key.public_key();
+            inline
+                .or_else(|| keys.get(key).map(|key| (*key).clone()))
+                .ok_or_else(|| e!(BundleError::UnknownKey { at }))
+        };
+        let mut is_referenced = vec![false; self.heads.len()];
+        for proof in self.proofs.iter().flatten() {
+            let at = usize::try_from(proof.head).ok();
+            if let Some(slot) = at.and_then(|at| is_referenced.get_mut(at)) {
+                *slot = true;
+            }
+        }
+        let mut roots = HashMap::new();
+        let referenced = self.heads.iter().zip(is_referenced).enumerate();
+        for (at, head) in
+            referenced.filter_map(|(at, (head, is_used))| is_used.then_some((at, head)))
+        {
+            if head.scope() != scope {
+                return Err(e!(BundleError::ForeignScope { at }));
+            }
+            head.verify(&public(at, head.signer())?)
+                .map_err(|source| e!(BundleError::Unverified { at, source }))?;
+            let (first, root) = *roots
+                .entry((*head.signer(), head.count()))
+                .or_insert((at, *head.root()));
+            if root != *head.root() {
+                return Err(e!(BundleError::Equivocation { first, second: at }));
+            }
+        }
+        let entries = self.delegations.iter().zip(&self.proofs).enumerate();
+        let mut verified = Vec::with_capacity(self.delegations.len());
+        for (at, (delegation, proof)) in entries {
+            let item = match delegation.auth() {
+                Auth::Inline(_) => {
+                    let key = public(at, delegation.header().issuer())?;
+                    let delegation = delegation
+                        .clone()
+                        .verify(&key)
+                        .map_err(|source| e!(BundleError::Unverified { at, source }))?;
+                    Verified {
+                        delegation,
+                        cover: None,
+                    }
+                }
+                Auth::Detached => self
+                    .cover(delegation, proof.as_ref())
+                    .ok_or_else(|| e!(BundleError::Uncovered { at }))?,
+            };
+            verified.push(item);
+        }
+        Ok(verified)
+    }
+
+    /// Refuses lists longer than their bound, or a proof count other than the delegation count.
+    fn check_sizes(&self) -> Result<(), BundleError> {
+        let lists = [
+            (self.delegations.len(), MAX_BUNDLE_DELEGATIONS),
+            (self.heads.len(), MAX_BUNDLE_HEADS),
+            (self.keys.len(), MAX_BUNDLE_KEYS),
+        ];
+        if let Some((len, max)) = lists.into_iter().find(|(len, max)| len > max) {
+            return Err(e!(BundleError::TooMany { len, max }));
+        }
         if self.proofs.len() != self.delegations.len() {
             return Err(e!(BundleError::ProofCount {
                 delegations: self.delegations.len(),
                 proofs: self.proofs.len(),
             }));
         }
-        let mut keys = HashMap::with_capacity(self.keys.len());
-        for (at, bytes) in self.keys.iter().enumerate() {
-            let key = PublicKey::decode(bytes)
-                .map_err(|source| e!(BundleError::Decode { at, source }))?;
-            keys.insert(key.key(), key);
-        }
-        let public = |at: usize, key: &Key| {
-            let inline = key.public_key();
-            inline
-                .or_else(|| keys.get(key).cloned())
-                .ok_or_else(|| e!(BundleError::UnknownKey { at }))
-        };
-        let mut heads = Vec::with_capacity(self.heads.len());
-        for (at, bytes) in self.heads.iter().enumerate() {
-            let head = SignerHead::decode(bytes)
-                .map_err(|source| e!(BundleError::Decode { at, source }))?;
-            let key = public(at, head.signer())?;
-            head.verify(&key)
-                .map_err(|source| e!(BundleError::Unverified { at, source }))?;
-            heads.push(head);
-        }
-        let entries = self.delegations.iter().zip(&self.proofs).enumerate();
-        let mut verified = Vec::with_capacity(self.delegations.len());
-        for (at, (bytes, proof)) in entries {
-            let delegation = Delegation::decode_unverified(bytes)
-                .map_err(|source| e!(BundleError::Decode { at, source }))?;
-            let delegation = match delegation.auth() {
-                Auth::Inline(_) => {
-                    let key = public(at, delegation.header().issuer())?;
-                    delegation
-                        .verify(&key)
-                        .map_err(|source| e!(BundleError::Unverified { at, source }))?
-                }
-                Auth::Detached => verify_detached(&heads, delegation, proof.as_ref())
-                    .ok_or_else(|| e!(BundleError::Uncovered { at }))?,
-            };
-            verified.push(delegation);
-        }
-        Ok(verified)
+        Ok(())
+    }
+
+    /// Returns the delegation if `proof` shows it under a verified head by its issuer.
+    fn cover(&self, delegation: &UnverifiedDelegation, proof: Option<&Proof>) -> Option<Verified> {
+        let proof = proof?;
+        let head = self.heads.get(usize::try_from(proof.head).ok()?)?;
+        let id = DelegationId::from(delegation.header());
+        let is_covered = head.signer() == delegation.header().issuer()
+            && head.covers(proof.seq, &id, &proof.mmr);
+        is_covered.then(|| Verified {
+            delegation: delegation.clone().assume_verified(),
+            cover: Some(Cover {
+                head: proof.head,
+                seq: proof.seq,
+            }),
+        })
     }
 }
 
@@ -254,6 +331,14 @@ impl Bundle {
 #[stack_error(derive, add_meta)]
 #[non_exhaustive]
 pub enum BundleError {
+    /// A list of the bundle is longer than its bound.
+    #[error("a list of {len} items, more than {max}")]
+    TooMany {
+        /// The length of the list.
+        len: usize,
+        /// The bound of the list.
+        max: usize,
+    },
     /// The bundle does not have a proof entry per delegation.
     #[error("the bundle has {proofs} proof entries for {delegations} delegations")]
     ProofCount {
@@ -262,19 +347,25 @@ pub enum BundleError {
         /// The number of proof entries.
         proofs: usize,
     },
-    /// A key, head or delegation does not decode.
-    #[error("item {at} does not decode")]
-    Decode {
-        /// The index of the item in its list.
-        at: usize,
-        /// The decode error.
-        source: DecodeError,
-    },
     /// No public key in the bundle stands for a key id.
     #[error("no public key for a key of item {at}")]
     UnknownKey {
         /// The index of the head or delegation in its list.
         at: usize,
+    },
+    /// A head is signed for another scope than the one verified.
+    #[error("head {at} is of another scope")]
+    ForeignScope {
+        /// The index of the head.
+        at: usize,
+    },
+    /// Two heads of a single signer have one count and two roots.
+    #[error("heads {first} and {second} sign two roots at one count")]
+    Equivocation {
+        /// The index of the first head.
+        first: usize,
+        /// The index of the second head.
+        second: usize,
     },
     /// A head or an inline delegation does not verify.
     #[error("head or delegation {at} does not verify")]
@@ -292,30 +383,14 @@ pub enum BundleError {
     },
 }
 
-/// Returns the delegation if `proof` shows it under a head by its issuer.
-fn verify_detached(
-    heads: &[SignerHead],
-    delegation: UnverifiedDelegation,
-    proof: Option<&Proof>,
-) -> Option<Delegation> {
-    let proof = proof?;
-    let head = heads.get(usize::try_from(proof.head).ok()?)?;
-    let id = DelegationId::from_signed_message(&delegation.header().signed_message());
-    let is_covered =
-        head.signer() == delegation.header().issuer() && head.covers(proof.seq, &id, &proof.mmr);
-    is_covered.then(|| delegation.assume_verified())
-}
-
-/// Returns the message a head's signer signs.
-fn signed_message(signer: &Key, scope: &[u8; SCOPE_LEN], count: u64, root: &Hash) -> Vec<u8> {
-    [
-        HEAD_DST,
-        scope,
-        &signer.encode(),
-        &count.to_le_bytes(),
-        root,
-    ]
-    .concat()
+/// Returns the bytes of a head before its signature.
+fn encode_body(signer: &Key, scope: &[u8; SCOPE_LEN], count: u64, root: &Hash) -> Vec<u8> {
+    let mut body = Vec::with_capacity(BODY_LEN + signer.suite().signature_len());
+    body.extend_from_slice(&signer.encode());
+    body.extend_from_slice(scope);
+    body.extend_from_slice(&count.to_le_bytes());
+    body.extend_from_slice(root);
+    body
 }
 
 /// Takes the first `N` bytes of a head from the front of `buf`.
@@ -328,152 +403,4 @@ fn take<const N: usize>(buf: &mut &[u8]) -> Result<[u8; N], DecodeError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use assert_matches::assert_matches;
-    use ed25519_dalek::SigningKey;
-    use rcan::{
-        v3::{Origin, UnsignedDelegation},
-        CapabilityEncoding, Expires,
-    };
-
-    use super::*;
-
-    const SCOPE: [u8; SCOPE_LEN] = [7; SCOPE_LEN];
-
-    fn ed25519(seed: u8) -> SecretKey {
-        SecretKey::Ed25519(SigningKey::from_bytes(&[seed; 32]))
-    }
-
-    fn setup_unsigned(issuer: &SecretKey, audience: u8) -> UnsignedDelegation {
-        let capability = OpaqueCapability::decode(&[audience]).unwrap();
-        UnsignedDelegation::new(
-            issuer.public().key(),
-            ed25519(audience).public().key(),
-            Origin::Issuer,
-            &capability,
-            Expires::Never,
-            None,
-        )
-        .unwrap()
-    }
-
-    fn setup_bundle(issuer: &SecretKey, count: u8) -> Bundle {
-        let mut log = SignerLog::default();
-        let mut bundle = Bundle::default();
-        for audience in 1..=count {
-            let detached = setup_unsigned(issuer, audience).detach();
-            let seq = log.push(DelegationId::from_signed_message(
-                &detached.header().signed_message(),
-            ));
-            bundle.delegations.push(detached.encode());
-            bundle.proofs.push(Some(Proof {
-                head: 0,
-                seq,
-                mmr: mmr::Proof {
-                    path: Vec::new(),
-                    peaks: Vec::new(),
-                },
-            }));
-        }
-        for proof in bundle.proofs.iter_mut().flatten() {
-            proof.mmr = log.prove(proof.seq).unwrap();
-        }
-        bundle
-            .heads
-            .push(SignerHead::sign(issuer, SCOPE, &log).unwrap().encode());
-        bundle
-    }
-
-    #[test]
-    fn detached_delegations_under_a_head_verify() {
-        let bundle = setup_bundle(&ed25519(0), 5);
-        let verified = bundle.verify().unwrap();
-        assert_eq!(verified.len(), 5);
-        assert!(verified.iter().all(|d| d.auth() == &Auth::Detached));
-    }
-
-    #[test]
-    fn a_detached_delegation_without_a_proof_is_uncovered() {
-        let mut bundle = setup_bundle(&ed25519(0), 3);
-        bundle.proofs[1] = None;
-        assert_matches!(
-            bundle.verify().unwrap_err(),
-            BundleError::Uncovered { at: 1, .. }
-        );
-    }
-
-    #[test]
-    fn a_delegation_outside_the_log_is_uncovered() {
-        let mut bundle = setup_bundle(&ed25519(0), 3);
-        bundle.delegations[2] = setup_unsigned(&ed25519(0), 9).detach().encode();
-        assert_matches!(
-            bundle.verify().unwrap_err(),
-            BundleError::Uncovered { at: 2, .. }
-        );
-    }
-
-    #[test]
-    fn a_head_by_another_signer_covers_nothing() {
-        let mut bundle = setup_bundle(&ed25519(0), 2);
-        let other = setup_bundle(&ed25519(5), 2);
-        bundle.heads = other.heads;
-        assert_matches!(
-            bundle.verify().unwrap_err(),
-            BundleError::Uncovered { at: 0, .. }
-        );
-    }
-
-    #[test]
-    fn a_head_with_a_bad_signature_is_refused() {
-        let mut bundle = setup_bundle(&ed25519(0), 2);
-        let last = bundle.heads[0].len() - 1;
-        bundle.heads[0][last] ^= 1;
-        assert_matches!(
-            bundle.verify().unwrap_err(),
-            BundleError::Unverified { at: 0, .. }
-        );
-    }
-
-    #[test]
-    fn an_inline_delegation_needs_no_proof() {
-        let issuer = ed25519(0);
-        let inline = setup_unsigned(&issuer, 1).sign(&issuer).unwrap();
-        let bundle = Bundle {
-            delegations: vec![inline.encode()],
-            proofs: vec![None],
-            ..Bundle::default()
-        };
-        assert_eq!(bundle.verify().unwrap(), vec![inline]);
-    }
-
-    #[test]
-    fn a_head_round_trips_and_is_pinned() {
-        let mut log = SignerLog::default();
-        for seed in 0..3u8 {
-            log.push(DelegationId::from_bytes([seed; 32]));
-        }
-        let head = SignerHead::sign(&ed25519(0), SCOPE, &log).unwrap();
-        let encoded = head.encode();
-        assert_eq!(SignerHead::decode(&encoded).unwrap(), head);
-        assert_eq!(encoded.len(), BODY_LEN + 64);
-        assert_eq!(
-            blake3::hash(&encoded).to_hex().as_str(),
-            "d66902bd50b5c928b6135b924a9d7c6217169442a87586cc6062213f2af56aa6"
-        );
-        assert!(SignerHead::decode(&encoded[..encoded.len() - 1]).is_err());
-    }
-
-    #[cfg(feature = "pq")]
-    #[test]
-    fn composite_heads_verify_with_their_keys() {
-        let issuer =
-            SecretKey::MlDsa65P384(Box::new(rcan::v3::pq::SigningKey::from_seed(&[1; 32])));
-        let mut bundle = setup_bundle(&issuer, 4);
-        assert_matches!(
-            bundle.verify().unwrap_err(),
-            BundleError::UnknownKey { at: 0, .. }
-        );
-        bundle.keys.push(issuer.public().encode());
-        assert_eq!(bundle.verify().unwrap().len(), 4);
-    }
-}
+mod tests;

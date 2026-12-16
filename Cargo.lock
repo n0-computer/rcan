@@ -1092,6 +1092,7 @@ dependencies = [
  "rcan",
  "rcan-util",
  "serde",
+ "serde_bytes",
 ]
 
 [[package]]

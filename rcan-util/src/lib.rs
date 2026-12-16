@@ -28,7 +28,10 @@ pub mod testing;
 mod tests;
 
 #[cfg(feature = "heads")]
-pub use self::heads::{Bundle, BundleError, Proof, SignerHead, SignerLog};
+pub use self::heads::{
+    Bundle, BundleError, Cover, Proof, SignerHead, SignerLog, Verified, MAX_BUNDLE_DELEGATIONS,
+    MAX_BUNDLE_HEADS, MAX_BUNDLE_KEYS,
+};
 pub use self::{
     cache::verify_once,
     chain::{Chain, ChainError, MAX_DEPTH},
