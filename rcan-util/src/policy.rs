@@ -20,35 +20,6 @@ pub struct Policy {
     is_auto_refused: bool,
 }
 
-/// Errors produced when a [`Policy`] refuses a chain.
-#[stack_error(derive, add_meta)]
-#[non_exhaustive]
-pub enum AuthorizeError {
-    /// The chain is empty or starts at a key other than the root.
-    #[error("the chain is not rooted at the policy's root")]
-    ForeignRoot,
-    /// The chain ends at a key other than the invoker's.
-    #[error("the chain ends at a key other than the invoker's")]
-    WrongAudience,
-    /// The chain holds an auto delegation, and the policy refuses them.
-    #[error("the chain holds an auto delegation")]
-    AutoDelegation,
-    /// A link never expires, and the policy has a maximum lifetime.
-    #[error("a link of the chain never expires")]
-    EndlessLink,
-    /// A link has expired, or the time is before the epoch.
-    #[error("a link of the chain has expired")]
-    Expired,
-    /// The chain lasts longer than the policy's maximum lifetime.
-    #[error("the chain lasts {remaining:?}, longer than the {max_lifetime:?} accepted")]
-    Overlong {
-        /// How long the chain still lasts.
-        remaining: Duration,
-        /// The longest the policy accepts.
-        max_lifetime: Duration,
-    },
-}
-
 impl Policy {
     /// Returns a policy for chains rooted at `root`, without further rules.
     pub fn new(root: VerifyingKey) -> Self {
@@ -95,7 +66,7 @@ impl Policy {
         invoker: &VerifyingKey,
         at: SystemTime,
     ) -> Result<C, AuthorizeError> {
-        let (Some(granted), Some(root)) = (chain.granted(), chain.root()) else {
+        let (Some(granted), Some(root)) = (chain.grant(), chain.root()) else {
             return Err(e!(AuthorizeError::ForeignRoot));
         };
         if *root != self.root {
@@ -136,6 +107,35 @@ impl Policy {
     }
 }
 
+/// Errors produced when a [`Policy`] refuses a chain.
+#[stack_error(derive, add_meta)]
+#[non_exhaustive]
+pub enum AuthorizeError {
+    /// The chain is empty or starts at a key other than the root.
+    #[error("the chain is not rooted at the policy's root")]
+    ForeignRoot,
+    /// The chain ends at a key other than the invoker's.
+    #[error("the chain ends at a key other than the invoker's")]
+    WrongAudience,
+    /// The chain holds an auto delegation, and the policy refuses them.
+    #[error("the chain holds an auto delegation")]
+    AutoDelegation,
+    /// A link never expires, and the policy has a maximum lifetime.
+    #[error("a link of the chain never expires")]
+    EndlessLink,
+    /// A link has expired, or the time is before the epoch.
+    #[error("a link of the chain has expired")]
+    Expired,
+    /// The chain lasts longer than the policy's maximum lifetime.
+    #[error("the chain lasts {remaining:?}, longer than the {max_lifetime:?} accepted")]
+    Overlong {
+        /// How long the chain still lasts.
+        remaining: Duration,
+        /// The longest the policy accepts.
+        max_lifetime: Duration,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use assert_matches::assert_matches;
@@ -152,7 +152,7 @@ mod tests {
 
     fn setup_chain(expires: Expires) -> Chain<Bits> {
         let mut chain =
-            Chain::issued(&key(0), key(1).verifying_key(), &Bits(0b11), expires).unwrap();
+            Chain::issue(&key(0), key(1).verifying_key(), &Bits(0b11), expires).unwrap();
         chain
             .delegate(&key(1), key(2).verifying_key(), &Bits(0b10), expires)
             .unwrap();
@@ -221,7 +221,7 @@ mod tests {
     fn an_auto_delegation_is_refused_when_the_policy_says_so() {
         let mut chain = setup_chain(Expires::Never);
         let auto =
-            Chain::auto_delegated(&key(2), key(3).verifying_key(), &Bits(0b10), Expires::Never);
+            Chain::auto_delegate(&key(2), key(3).verifying_key(), &Bits(0b10), Expires::Never);
         chain.append(auto.unwrap()).unwrap();
         let policy = Policy::new(key(0).verifying_key());
         assert!(policy

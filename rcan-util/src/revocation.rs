@@ -24,21 +24,6 @@ pub struct Revocation<C> {
     signature: Signature,
 }
 
-/// Errors produced when a revocation is signed or checked.
-#[stack_error(derive, add_meta)]
-#[non_exhaustive]
-pub enum RevocationError {
-    /// The signature does not verify under the revoker's key.
-    #[error("the revocation's signature does not verify")]
-    BadSignature,
-    /// The revoked delegation is not a link of the chain.
-    #[error("the revoked delegation is not a link of the chain")]
-    UnlinkedDelegation,
-    /// The revoker issued neither the revoked link nor a link above it.
-    #[error("the revoker issued neither the link nor a link above it")]
-    UnentitledRevoker,
-}
-
 impl<C> Revocation<C> {
     /// Returns the revocation of `delegation`, signed by `revoker`.
     pub fn new(revoker: &SigningKey, delegation: Delegation<C>) -> Self {
@@ -132,6 +117,21 @@ impl<C> Revocation<C> {
     }
 }
 
+/// Errors produced when a revocation is signed or checked.
+#[stack_error(derive, add_meta)]
+#[non_exhaustive]
+pub enum RevocationError {
+    /// The signature does not verify under the revoker's key.
+    #[error("the revocation's signature does not verify")]
+    BadSignature,
+    /// The revoked delegation is not a link of the chain.
+    #[error("the revoked delegation is not a link of the chain")]
+    UnlinkedDelegation,
+    /// The revoker issued neither the revoked link nor a link above it.
+    #[error("the revoker issued neither the link nor a link above it")]
+    UnentitledRevoker,
+}
+
 /// Returns the message a revoker signs.
 fn signed_message<C>(revoker: &VerifyingKey, delegation: &Delegation<C>) -> Vec<u8> {
     let mut message = DST.to_vec();
@@ -158,7 +158,7 @@ mod tests {
 
     fn setup_chain() -> Chain<Bits> {
         let mut chain =
-            Chain::issued(&key(1), key(2).verifying_key(), &Bits::ALL, Expires::Never).unwrap();
+            Chain::issue(&key(1), key(2).verifying_key(), &Bits::ALL, Expires::Never).unwrap();
         chain
             .delegate(&key(2), key(3).verifying_key(), &Bits(1), Expires::Never)
             .unwrap();

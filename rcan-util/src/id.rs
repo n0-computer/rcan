@@ -11,9 +11,8 @@ pub const ID_LEN: usize = 32;
 
 /// A hash of the message a delegation's issuer signs, without the signature.
 ///
-/// Signing the same delegation again, for example after a restore or with a
-/// signer that uses fresh nonces, keeps its id. The signed message starts
-/// with the version's domain separation tag, so ids of two versions differ.
+/// Signing a delegation again keeps its id. The signed message starts with
+/// the version's domain separation tag, so ids of two versions differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DelegationId([u8; ID_LEN]);
 

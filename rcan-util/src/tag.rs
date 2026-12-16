@@ -6,10 +6,6 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::Lattice;
 
 /// A byte string that separates the capabilities of one application from all others.
-///
-/// Two applications that share keys and an owner could otherwise read each
-/// other's capability bytes, and an auto delegation forwards grants under
-/// every owner whose capability type decodes them.
 pub trait Tag {
     /// Returns the tag, for example `b"myapp cap v1"`.
     const TAG: &'static [u8];
@@ -19,9 +15,9 @@ pub trait Tag {
 ///
 /// Decoding refuses bytes with another tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Tagged<C>(pub C);
+pub struct TaggedCapability<C>(pub C);
 
-impl<C: Tag + Serialize + DeserializeOwned> CapabilityEncoding for Tagged<C> {
+impl<C: Tag + Serialize + DeserializeOwned> CapabilityEncoding for TaggedCapability<C> {
     fn encode_into(&self, out: &mut impl Extend<u8>) {
         out.extend(C::TAG.iter().copied());
         self.0.encode_into(out);
@@ -35,13 +31,13 @@ impl<C: Tag + Serialize + DeserializeOwned> CapabilityEncoding for Tagged<C> {
     }
 }
 
-impl<C: Tag + Capability + Serialize + DeserializeOwned> Capability for Tagged<C> {
+impl<C: Tag + Capability + Serialize + DeserializeOwned> Capability for TaggedCapability<C> {
     fn permits(&self, other: &Self) -> bool {
         self.0.permits(&other.0)
     }
 }
 
-impl<C: Tag + Lattice + Serialize + DeserializeOwned> Lattice for Tagged<C> {
+impl<C: Tag + Lattice + Serialize + DeserializeOwned> Lattice for TaggedCapability<C> {
     fn empty() -> Self {
         Self(C::empty())
     }
@@ -71,17 +67,19 @@ mod tests {
         let delegation = Delegation::issue(
             &key(0),
             key(1).verifying_key(),
-            &Tagged(Bits(5)),
+            &TaggedCapability(Bits(5)),
             Expires::Never,
         );
         assert_eq!(delegation.capability_bytes(), b"bits v1\x05");
-        assert_eq!(delegation.capability(), Tagged(Bits(5)));
+        assert_eq!(delegation.capability(), TaggedCapability(Bits(5)));
     }
 
     #[test]
     fn another_tag_does_not_decode() {
         let untagged = Delegation::issue(&key(0), key(1).verifying_key(), &Bits(5), Expires::Never);
         let opaque = untagged.into_opaque();
-        assert!(opaque.try_with_capability_type::<Tagged<Bits>>().is_err());
+        assert!(opaque
+            .try_with_capability_type::<TaggedCapability<Bits>>()
+            .is_err());
     }
 }

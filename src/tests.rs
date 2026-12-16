@@ -625,7 +625,6 @@ fn with_signature_refuses_a_weak_audience() {
 
 const V2_VECTORS: &str = include_str!("vectors/v2.txt");
 
-/// A single case of `vectors/v2.txt`.
 struct Vector {
     name: &'static str,
     bytes: Vec<u8>,

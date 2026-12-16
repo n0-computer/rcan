@@ -1,10 +1,7 @@
-//! A capability for the tests of this crate.
-
 use serde::{Deserialize, Serialize};
 
 use crate::Lattice;
 
-/// A set of up to eight rights, one per bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Bits(pub(crate) u8);
 

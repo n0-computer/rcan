@@ -18,27 +18,12 @@ const BODY_CONTEXT: &str = "rcan-util committed body v1";
 /// The body travels after the delegation, so the issuer's signed message stays
 /// short and fixed, as a hardware token that signs a single APDU needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Committed<T> {
+pub struct Commitment<T> {
     digest: [u8; DIGEST_LEN],
     tag: PhantomData<T>,
 }
 
-/// Errors produced when a delegation with a committed body is decoded.
-#[stack_error(derive, add_meta, from_sources)]
-#[non_exhaustive]
-pub enum CommittedError {
-    /// The delegation does not decode.
-    #[error(transparent)]
-    Decode {
-        /// The decode error.
-        source: DecodeError,
-    },
-    /// The body after the delegation does not match its digest.
-    #[error("the body does not match the committed digest")]
-    BodyMismatch,
-}
-
-impl<T: Tag> Committed<T> {
+impl<T: Tag> Commitment<T> {
     /// Returns the capability committing to `body`.
     pub fn of(body: &[u8]) -> Self {
         Self {
@@ -66,16 +51,31 @@ impl<T: Tag> Committed<T> {
     /// If the delegation does not decode, or the body does not match the digest.
     pub fn decode_with_body(
         bytes: &[u8],
-    ) -> Result<(UnverifiedDelegation<Self>, &[u8]), CommittedError> {
+    ) -> Result<(UnverifiedDelegation<Self>, &[u8]), CommitmentError> {
         let (delegation, body) = Delegation::<Self>::decode_prefix(bytes)?;
         if delegation.capability().digest != Self::of(body).digest {
-            return Err(e!(CommittedError::BodyMismatch));
+            return Err(e!(CommitmentError::BodyMismatch));
         }
         Ok((delegation, body))
     }
 }
 
-impl<T: Tag> CapabilityEncoding for Committed<T> {
+/// Errors produced when a delegation with a committed body is decoded.
+#[stack_error(derive, add_meta, from_sources)]
+#[non_exhaustive]
+pub enum CommitmentError {
+    /// The delegation does not decode.
+    #[error(transparent)]
+    Decode {
+        /// The decode error.
+        source: DecodeError,
+    },
+    /// The body after the delegation does not match its digest.
+    #[error("the body does not match the committed digest")]
+    BodyMismatch,
+}
+
+impl<T: Tag> CapabilityEncoding for Commitment<T> {
     fn encode_into(&self, out: &mut impl Extend<u8>) {
         out.extend(T::TAG.iter().chain(&self.digest).copied());
     }
@@ -94,7 +94,7 @@ impl<T: Tag> CapabilityEncoding for Committed<T> {
     }
 }
 
-impl<T: Tag> Capability for Committed<T> {
+impl<T: Tag> Capability for Commitment<T> {
     fn permits(&self, other: &Self) -> bool {
         self.digest == other.digest
     }
@@ -115,18 +115,18 @@ mod tests {
         const TAG: &'static [u8] = b"statement v1";
     }
 
-    fn setup_encoded(body: &[u8]) -> Vec<u8> {
-        let capability = Committed::<Statement>::of(body);
+    fn setup_bytes(body: &[u8]) -> Vec<u8> {
+        let capability = Commitment::<Statement>::of(body);
         let delegation =
             Delegation::issue(&key(0), key(1).verifying_key(), &capability, Expires::Never);
-        Committed::encode_with_body(&delegation, body)
+        Commitment::encode_with_body(&delegation, body)
     }
 
     #[test]
     fn the_body_follows_the_delegation() {
         let body = [7u8; 1000];
-        let encoded = setup_encoded(&body);
-        let (delegation, rest) = Committed::<Statement>::decode_with_body(&encoded).unwrap();
+        let encoded = setup_bytes(&body);
+        let (delegation, rest) = Commitment::<Statement>::decode_with_body(&encoded).unwrap();
         assert_eq!(rest, body);
         assert_eq!(
             delegation.signed_message().len(),
@@ -137,10 +137,10 @@ mod tests {
 
     #[test]
     fn a_changed_body_is_refused() {
-        let mut encoded = setup_encoded(b"body");
+        let mut encoded = setup_bytes(b"body");
         let last = encoded.len() - 1;
         encoded[last] ^= 1;
-        let err = Committed::<Statement>::decode_with_body(&encoded).unwrap_err();
-        assert_matches!(err, CommittedError::BodyMismatch { .. });
+        let err = Commitment::<Statement>::decode_with_body(&encoded).unwrap_err();
+        assert_matches!(err, CommitmentError::BodyMismatch { .. });
     }
 }

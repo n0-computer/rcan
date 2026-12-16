@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Chain, Lattice};
 
-/// A handle citing a single chain held by [`Chains`].
+/// A handle for a single entry of [`Chains`].
 // Not ordered: the counter behind it wraps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(transparent)]
 pub struct SessionChain(u64);
 
-/// The chains a single peer has presented, oldest first.
+/// A bounded table of what a single peer has presented, oldest first.
 ///
 /// Presenting a chain again, or a chain that [renews](Chain::renews) a held
 /// one, keeps the handle it already had. Presenting one past the capacity
@@ -86,7 +86,7 @@ mod tests {
     const CAPACITY: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
     fn issued(audience: u8, capability: u8, expires: Expires) -> Chain<Bits> {
-        Chain::issued(
+        Chain::issue(
             &key(0),
             key(audience).verifying_key(),
             &Bits(capability),
