@@ -722,13 +722,13 @@ impl Authorizer {
     /// let grant = Delegation::issue(&service, alice.verifying_key(), &Cap::All, Expires::Never);
     ///
     /// Authorizer::new(service.verifying_key())
-    ///     .check_invocation_from(alice.verifying_key(), Cap::Read, &[&grant])
+    ///     .check_invocation_from(alice.verifying_key(), &Cap::Read, &[&grant])
     ///     .unwrap();
     /// ```
     pub fn check_invocation_from<C: Capability>(
         &self,
         invoker: VerifyingKey,
-        capability: C,
+        capability: &C,
         proof_chain: &[&Delegation<C>],
     ) -> Result<(), InvocationError> {
         self.check_invocation_from_at(SystemTime::now(), invoker, capability, proof_chain)
@@ -745,7 +745,7 @@ impl Authorizer {
         &self,
         now: SystemTime,
         invoker: VerifyingKey,
-        capability: C,
+        capability: &C,
         proof_chain: &[&Delegation<C>],
     ) -> Result<(), InvocationError> {
         // The chain is checked back-to-front: it starts at the owner of the
@@ -773,7 +773,7 @@ impl Authorizer {
                     authorizer: self.principal,
                 }));
             }
-            if !proof.capability().permits(&capability) {
+            if !proof.capability().permits(capability) {
                 return Err(e!(InvocationError::NotPermitted));
             }
             current_issuer = proof.audience();

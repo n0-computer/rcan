@@ -409,20 +409,20 @@ fn two_link_chain_invocation() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
 
     authorizer
-        .check_invocation_from_at(now, bob.verifying_key(), Rpc::Read, &chain)
+        .check_invocation_from_at(now, bob.verifying_key(), &Rpc::Read, &chain)
         .unwrap();
     let err = authorizer
-        .check_invocation_from_at(now, bob.verifying_key(), Rpc::ReadWrite, &chain)
+        .check_invocation_from_at(now, bob.verifying_key(), &Rpc::ReadWrite, &chain)
         .unwrap_err();
     assert_matches!(err, InvocationError::NotPermitted { .. });
     let err = authorizer
-        .check_invocation_from_at(now, key(3).verifying_key(), Rpc::Read, &chain)
+        .check_invocation_from_at(now, key(3).verifying_key(), &Rpc::Read, &chain)
         .unwrap_err();
     assert_matches!(&err, InvocationError::InvokerMismatch { invoker, chain_end, .. }
         if invoker == &key(3).verifying_key() && chain_end == &bob.verifying_key());
     let late = SystemTime::UNIX_EPOCH + Duration::from_secs(4_102_444_801);
     let err = authorizer
-        .check_invocation_from_at(late, bob.verifying_key(), Rpc::Read, &chain)
+        .check_invocation_from_at(late, bob.verifying_key(), &Rpc::Read, &chain)
         .unwrap_err();
     assert_matches!(
         err,
@@ -441,10 +441,10 @@ fn two_link_chain_invocation() {
     ];
     let refs = [&parsed_chain[0], &parsed_chain[1]];
     authorizer
-        .check_invocation_from_at(now, bob.verifying_key(), Rpc::Read, &refs)
+        .check_invocation_from_at(now, bob.verifying_key(), &Rpc::Read, &refs)
         .unwrap();
     let err = authorizer
-        .check_invocation_from_at(now, bob.verifying_key(), Rpc::ReadWrite, &refs)
+        .check_invocation_from_at(now, bob.verifying_key(), &Rpc::ReadWrite, &refs)
         .unwrap_err();
     assert_matches!(err, InvocationError::NotPermitted { .. });
 }
@@ -458,7 +458,7 @@ fn chain_must_start_at_the_authorizer() {
     let alice_grant = Delegation::issue(&alice, bob.verifying_key(), &Rpc::All, Expires::Never);
     let authorizer = Authorizer::new(service.verifying_key());
     let err = authorizer
-        .check_invocation_from(bob.verifying_key(), Rpc::Read, &[&alice_grant])
+        .check_invocation_from(bob.verifying_key(), &Rpc::Read, &[&alice_grant])
         .unwrap_err();
     assert_matches!(&err, InvocationError::ChainBroken { expected, found, .. }
         if expected == &service.verifying_key() && found == &alice.verifying_key());
@@ -479,7 +479,7 @@ fn subject_must_be_the_authorizer() {
     );
     let authorizer = Authorizer::new(service.verifying_key());
     let err = authorizer
-        .check_invocation_from(alice.verifying_key(), Rpc::Read, &[&foreign_grant])
+        .check_invocation_from(alice.verifying_key(), &Rpc::Read, &[&foreign_grant])
         .unwrap_err();
     assert_matches!(&err, InvocationError::CapabilityOwnerMismatch { authorizer, .. }
         if authorizer == &service.verifying_key());
@@ -490,10 +490,10 @@ fn owner_needs_no_chain() {
     let service = key(0);
     let authorizer = Authorizer::new(service.verifying_key());
     authorizer
-        .check_invocation_from::<Rpc>(service.verifying_key(), Rpc::All, &[])
+        .check_invocation_from::<Rpc>(service.verifying_key(), &Rpc::All, &[])
         .unwrap();
     let err = authorizer
-        .check_invocation_from::<Rpc>(key(1).verifying_key(), Rpc::Read, &[])
+        .check_invocation_from::<Rpc>(key(1).verifying_key(), &Rpc::Read, &[])
         .unwrap_err();
     assert_matches!(&err, InvocationError::InvokerMismatch { invoker, chain_end, .. }
         if invoker == &key(1).verifying_key() && chain_end == &service.verifying_key());
@@ -512,11 +512,11 @@ fn auto_delegation_applies_to_any_owner() {
         let grant = Delegation::issue(owner, alice.verifying_key(), &Rpc::All, Expires::Never);
         let authorizer = Authorizer::new(owner.verifying_key());
         authorizer
-            .check_invocation_from(bob.verifying_key(), Rpc::Read, &[&grant, &auto])
+            .check_invocation_from(bob.verifying_key(), &Rpc::Read, &[&grant, &auto])
             .unwrap();
         // Only the owner constraint is dropped; the capability still attenuates.
         let err = authorizer
-            .check_invocation_from(bob.verifying_key(), Rpc::ReadWrite, &[&grant, &auto])
+            .check_invocation_from(bob.verifying_key(), &Rpc::ReadWrite, &[&grant, &auto])
             .unwrap_err();
         assert_matches!(err, InvocationError::NotPermitted { .. });
     }
@@ -530,7 +530,7 @@ fn auto_delegation_applies_to_any_owner() {
         Expires::Never,
     );
     let err = Authorizer::new(service.verifying_key())
-        .check_invocation_from(bob.verifying_key(), Rpc::Read, &[&foreign, &auto])
+        .check_invocation_from(bob.verifying_key(), &Rpc::Read, &[&foreign, &auto])
         .unwrap_err();
     assert_matches!(&err, InvocationError::CapabilityOwnerMismatch { authorizer, .. }
         if authorizer == &service.verifying_key());
@@ -547,14 +547,14 @@ fn auto_delegation_at_chain_start() {
     let root =
         Delegation::auto_delegate(&service, alice.verifying_key(), &Rpc::All, Expires::Never);
     authorizer
-        .check_invocation_from(alice.verifying_key(), Rpc::Read, &[&root])
+        .check_invocation_from(alice.verifying_key(), &Rpc::Read, &[&root])
         .unwrap();
 
     // Setting no owner does not let anyone else start a chain.
     let alice_root =
         Delegation::auto_delegate(&alice, bob.verifying_key(), &Rpc::All, Expires::Never);
     let err = authorizer
-        .check_invocation_from(bob.verifying_key(), Rpc::Read, &[&alice_root])
+        .check_invocation_from(bob.verifying_key(), &Rpc::Read, &[&alice_root])
         .unwrap_err();
     assert_matches!(&err, InvocationError::ChainBroken { expected, found, .. }
         if expected == &service.verifying_key() && found == &alice.verifying_key());
