@@ -12,6 +12,7 @@ mod chain;
 mod chains;
 mod id;
 mod lattice;
+mod policy;
 mod revocation;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -23,5 +24,6 @@ pub use self::{
     chains::{Chains, SessionChain},
     id::{DelegationId, ID_LEN},
     lattice::Lattice,
+    policy::{AuthorizeError, Policy},
     revocation::{Revocation, RevocationError},
 };
