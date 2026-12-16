@@ -274,7 +274,7 @@ impl<C: CapabilityEncoding> Delegation<C> {
         )
     }
 
-    fn unsigned(
+    fn draft(
         issuer: VerifyingKey,
         audience: VerifyingKey,
         capability_origin: CapabilityOrigin,
@@ -300,7 +300,7 @@ impl<C: CapabilityEncoding> Delegation<C> {
         capability: &C,
         valid_until: Expires,
     ) -> Self {
-        let delegation = Delegation::unsigned(
+        let delegation = Delegation::draft(
             issuer.verifying_key(),
             audience,
             capability_origin,
@@ -588,7 +588,7 @@ impl<C: CapabilityEncoding> UnsignedDelegation<C> {
         valid_until: Expires,
     ) -> Result<Self, DecodeError> {
         let delegation =
-            Delegation::unsigned(issuer, audience, capability_origin, capability, valid_until);
+            Delegation::draft(issuer, audience, capability_origin, capability, valid_until);
         let owner = delegation.capability_owner().into_iter();
         for key in [&delegation.issuer, &delegation.audience]
             .into_iter()

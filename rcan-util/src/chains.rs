@@ -85,7 +85,7 @@ mod tests {
 
     const CAPACITY: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-    fn issued(audience: u8, capability: u8, expires: Expires) -> Chain<Bits> {
+    fn setup_chain(audience: u8, capability: u8, expires: Expires) -> Chain<Bits> {
         Chain::issue(
             &key(0),
             key(audience).verifying_key(),
@@ -98,26 +98,26 @@ mod tests {
     #[test]
     fn the_same_chain_keeps_its_handle() {
         let mut chains = Chains::new(CAPACITY);
-        let handle = chains.insert(issued(1, 1, Expires::Never));
-        assert_eq!(chains.insert(issued(1, 1, Expires::Never)), handle);
+        let handle = chains.insert(setup_chain(1, 1, Expires::Never));
+        assert_eq!(chains.insert(setup_chain(1, 1, Expires::Never)), handle);
         assert_eq!(chains.len(), 1);
     }
 
     #[test]
     fn a_renewal_keeps_the_handle_and_the_later_expiry() {
         let mut chains = Chains::new(CAPACITY);
-        let handle = chains.insert(issued(1, 1, Expires::At(5)));
-        assert_eq!(chains.insert(issued(1, 1, Expires::At(9))), handle);
-        assert_eq!(chains.insert(issued(1, 1, Expires::At(7))), handle);
+        let handle = chains.insert(setup_chain(1, 1, Expires::At(5)));
+        assert_eq!(chains.insert(setup_chain(1, 1, Expires::At(9))), handle);
+        assert_eq!(chains.insert(setup_chain(1, 1, Expires::At(7))), handle);
         assert_eq!(chains.get(handle).unwrap().expires(), Expires::At(9));
     }
 
     #[test]
     fn the_oldest_chain_goes_past_the_capacity() {
         let mut chains = Chains::new(CAPACITY);
-        let first = chains.insert(issued(1, 1, Expires::Never));
-        let second = chains.insert(issued(2, 1, Expires::Never));
-        let third = chains.insert(issued(3, 1, Expires::Never));
+        let first = chains.insert(setup_chain(1, 1, Expires::Never));
+        let second = chains.insert(setup_chain(2, 1, Expires::Never));
+        let third = chains.insert(setup_chain(3, 1, Expires::Never));
         assert!(chains.get(first).is_none());
         assert!(chains.get(second).is_some());
         assert_ne!(third, first);
