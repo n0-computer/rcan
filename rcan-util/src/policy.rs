@@ -78,7 +78,7 @@ impl Policy {
         }
     }
 
-    /// Returns the policy, refusing chains that last longer than `max_lifetime`.
+    /// Returns the policy, refusing chains with a link lasting longer than `max_lifetime`.
     #[must_use]
     pub fn with_max_lifetime(self, max_lifetime: Duration) -> Self {
         Self {
@@ -132,23 +132,24 @@ impl Policy {
         {
             return Err(e!(AuthorizeError::AutoDelegation));
         }
-        let expires = chain.expires();
-        if !expires.is_valid_at(at) {
+        if !chain.expires().is_valid_at(at) {
             return Err(e!(AuthorizeError::Expired));
         }
         if let Some(max_lifetime) = self.max_lifetime {
-            let Expires::At(until) = expires else {
-                return Err(e!(AuthorizeError::EndlessLink));
-            };
             let now = at
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default();
-            let remaining = Duration::from_secs(until).saturating_sub(now);
-            if remaining > max_lifetime {
-                return Err(e!(AuthorizeError::Overlong {
-                    remaining,
-                    max_lifetime
-                }));
+            for link in chain.links() {
+                let Expires::At(until) = *link.expires() else {
+                    return Err(e!(AuthorizeError::EndlessLink));
+                };
+                let remaining = Duration::from_secs(until).saturating_sub(now);
+                if remaining > max_lifetime {
+                    return Err(e!(AuthorizeError::Overlong {
+                        remaining,
+                        max_lifetime
+                    }));
+                }
             }
         }
         Ok(granted.clone())
@@ -174,10 +175,10 @@ pub enum AuthorizeError {
     /// A link has expired, or the time is before the epoch.
     #[error("a link of the chain has expired")]
     Expired,
-    /// The chain lasts longer than the policy's maximum lifetime.
-    #[error("the chain lasts {remaining:?}, longer than the {max_lifetime:?} accepted")]
+    /// A link lasts longer than the policy's maximum lifetime.
+    #[error("a link lasts {remaining:?}, longer than the {max_lifetime:?} accepted")]
     Overlong {
-        /// How long the chain still lasts.
+        /// How long the link still lasts.
         remaining: Duration,
         /// The longest the policy accepts.
         max_lifetime: Duration,
@@ -263,6 +264,33 @@ mod tests {
         assert_matches!(err, AuthorizeError::Overlong { .. });
         let short = setup_chain(Expires::At(NOW + LIFETIME.as_secs()));
         assert!(policy.authorize(&short, &invoker, at(NOW)).is_ok());
+    }
+
+    #[test]
+    fn a_maximum_lifetime_checks_every_link() {
+        let policy = Policy::new(key(0).verifying_key()).with_max_lifetime(LIFETIME);
+        let invoker = key(2).verifying_key();
+        let short = Expires::At(NOW + LIFETIME.as_secs());
+        let setup_mixed = |root_expires| {
+            let mut chain =
+                Chain::issue(&key(0), key(1).verifying_key(), &Bits(0b11), root_expires).unwrap();
+            chain
+                .delegate(&key(1), invoker, &Bits(0b10), short)
+                .unwrap();
+            chain
+        };
+        let err = policy
+            .authorize(&setup_mixed(Expires::Never), &invoker, at(NOW))
+            .unwrap_err();
+        assert_matches!(err, AuthorizeError::EndlessLink { .. });
+        let long = Expires::At(NOW + LIFETIME.as_secs() + 1);
+        let err = policy
+            .authorize(&setup_mixed(long), &invoker, at(NOW))
+            .unwrap_err();
+        assert_matches!(err, AuthorizeError::Overlong { .. });
+        assert!(policy
+            .authorize(&setup_mixed(short), &invoker, at(NOW))
+            .is_ok());
     }
 
     #[test]
