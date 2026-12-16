@@ -71,21 +71,21 @@ impl<C> Revocation<C> {
 
     /// Returns the position of the revoked link in `chain` if the revoker may revoke it there.
     ///
+    /// A link matches by its [`DelegationId`], so a copy signed again matches too.
+    ///
     /// # Errors
     ///
     /// If the signature does not verify, the delegation is not a link of
     /// `chain`, or the revoker may not revoke it.
-    pub fn check(&self, chain: &Chain<C>) -> Result<usize, RevocationError>
-    where
-        C: PartialEq,
-    {
+    pub fn check(&self, chain: &Chain<C>) -> Result<usize, RevocationError> {
         self.verify()?;
+        let target = self.target();
         // A chain can return to an earlier key and hold the same link twice,
         // with more issuers above the later copy.
         let mut positions = chain.links().iter().enumerate();
         let mut is_linked = false;
         let entitled = positions.find(|(at, link)| {
-            let is_target = *link == &self.delegation;
+            let is_target = DelegationId::from(*link) == target;
             is_linked |= is_target;
             is_target && chain.may_revoke(*at, &self.revoker)
         });
@@ -240,5 +240,19 @@ mod tests {
         let chain = setup_chain();
         let revocation = Revocation::of_link(&chain, 1, &key(1)).unwrap();
         assert_eq!(revocation.target(), DelegationId::from(&chain.links()[1]));
+    }
+
+    #[test]
+    fn a_revocation_of_a_copy_signed_again_matches_the_link() {
+        let chain = setup_chain();
+        let mut encoded = chain.links()[0].encode();
+        let last = encoded.len() - 1;
+        encoded[last] ^= 1;
+        let copy = Delegation::<Bits>::decode_unverified(&encoded)
+            .unwrap()
+            .assume_verified();
+        assert_ne!(&copy, &chain.links()[0]);
+        let revocation = Revocation::new(&key(1), copy);
+        assert_eq!(revocation.check(&chain).unwrap(), 0);
     }
 }
